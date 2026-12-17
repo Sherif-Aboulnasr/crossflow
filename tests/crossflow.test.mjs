@@ -26,7 +26,7 @@ Object.assign(process.env, {
 const lib = await import('../lib.mjs');
 const eng = await import('../engine.mjs');
 const { parseState, renderState } = await import('../render.mjs');
-const { loadState } = await import('../runs.mjs');
+const { loadState, recordsRoot, runDirOf } = await import('../runs.mjs');
 const { resolveOptions } = await import('../providers/index.mjs');
 const { classifyFailure } = await import('../providers/shared.mjs');
 const { StatusBeacon, STATE_DIR, isAlive, sweepStaleBeacons } = await import('../state.mjs');
@@ -338,7 +338,7 @@ export default async ({ agent, parallel, args }) => parallel([
     const script = write('two.mjs', twoAgents);
     const first = cli(['run', script, '--target', target, '--run-id', 'r_mix'], { FAKE_MODE: 'ok' });
     assert.equal(first.code, 0, first.err);
-    const file = path.join(target, '.crossflow/r_mix/result.json');
+    const file = path.join(runDirOf(target, 'r_mix'), 'result.json');
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.deepEqual([saved.status, saved.byProvider.codex.agents, saved.byProvider.claude.costUsd], ['done', 1, 0.25]);
     assert.equal(git(target, 'status', '--porcelain'), '', 'run files show up in git');
@@ -365,7 +365,7 @@ export default async ({ agent, parallel, args }) => parallel([
     const target = folder('t');
     const script = write('two.mjs', twoAgents);
     cli(['run', script, '--target', target, '--run-id', 'r_a', '--dry-run']);
-    const lock = path.join(target, '.crossflow/r_a/run.lock');
+    const lock = path.join(runDirOf(target, 'r_a'), 'run.lock');
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
     assert.match(cli(['run', script, '--target', target, '--resume', 'r_a', '--dry-run']).err, /already active/);
     fs.writeFileSync(lock, JSON.stringify({ pid: 999_999 }));
@@ -373,7 +373,7 @@ export default async ({ agent, parallel, args }) => parallel([
     assert.ok(!fs.existsSync(lock));
   });
   test('a run that was killed outright shows as crashed, not as running for ever', () => {
-    const dir = path.join(folder('t'), '.crossflow/r_dead');
+    const dir = runDirOf(folder('t'), 'r_dead');
     const j = new lib.Journal(path.join(dir, 'journal.jsonl'));
     j.append({ type: 'run_start', runId: 'r_dead', name: 'x' });
     j.append({ type: 'agent_queued', id: 'a01', label: 'x' });
@@ -425,7 +425,7 @@ describe('fleets, follow-ups and upkeep', () => {
     const r = cli(['fleet', spec, '--target', target, '--run-id', 'f1'], { FAKE_MODE: 'echo-prompt' });
     assert.equal(r.code, 4, r.err); // done, but an agent failed
     assert.match(r.out, /failed: .* x: working folder does not exist/);
-    const { result, failures } = JSON.parse(fs.readFileSync(path.join(target, '.crossflow/f1/result.json'), 'utf8'));
+    const { result, failures } = JSON.parse(fs.readFileSync(path.join(runDirOf(target, 'f1'), 'result.json'), 'utf8'));
     assert.match(result[0].result, /from a file$/);
     assert.equal(failures.length, 1);
   });
@@ -461,10 +461,10 @@ describe('fleets, follow-ups and upkeep', () => {
     const held = solo('codex', 'make-file', target, '--isolation', 'worktree').json().runId;
     const dry = cli(['clean', '--older-than-days', '0', '--target', target]).out;
     assert.match(dry, new RegExp(`would remove ${empty}`));
-    assert.ok(fs.existsSync(path.join(target, '.crossflow', empty)));
+    assert.ok(fs.existsSync(runDirOf(target, empty)));
     const real = cli(['clean', '--older-than-days', '0', '--yes', '--target', target]).out;
     assert.match(real, new RegExp(`kept +${held}`));
-    assert.deepEqual(fs.readdirSync(path.join(target, '.crossflow')), [held]);
+    assert.deepEqual(fs.readdirSync(recordsRoot(target)), [held]);
   });
   test('latest means the latest fleet, not a single agent', () => {
     const target = folder('t');
@@ -495,7 +495,7 @@ describe('found in review', () => {
     const target = folder('t');
     const spec = write('f.json', { provider: 'codex', agents: [{ label: 'a', prompt: 'x', sandbox: null }] });
     cli(['fleet', spec, '--target', target, '--run-id', 'f1'], { FAKE_MODE: 'argv' });
-    assert.match(JSON.parse(fs.readFileSync(path.join(target, '.crossflow/f1/result.json'), 'utf8')).result[0].result, /sandbox_mode=\\"read-only\\"/);
+    assert.match(JSON.parse(fs.readFileSync(path.join(runDirOf(target, 'f1'), 'result.json'), 'utf8')).result[0].result, /sandbox_mode=\\"read-only\\"/);
   });
   test('a continued agent keeps its limits, and an unknown one gets the tightest', async () => {
     const e = engine('argv');
@@ -521,7 +521,7 @@ describe('found in review', () => {
     const r = cli(['run', script("agent('x'); return 1;"), '--target', target, '--run-id', 'r1'], { FAKE_MODE: 'slow:3000' });
     assert.equal(r.code, 1);
     assert.match(r.err, /missing "await"/);
-    const state = loadState(path.join(target, '.crossflow/r1'));
+    const state = loadState(runDirOf(target, 'r1'));
     assert.deepEqual([state.status, [...state.agents.values()][0].status], ['failed', 'failed']);
   });
   test('a bad agent call that nobody awaits cannot crash the run', () => {
@@ -545,37 +545,37 @@ describe('found in review', () => {
     const target = folder('t');
     const s = script('return 1;');
     assert.match(cli(['run', s, '--target', target, '--run-id', 'latest']).err, /reserved/);
-    fs.mkdirSync(path.join(target, '.crossflow/reports'), { recursive: true });
-    fs.writeFileSync(path.join(target, '.crossflow/reports/q3.txt'), 'keep me');
+    fs.mkdirSync(runDirOf(target, 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(recordsRoot(target), 'reports/q3.txt'), 'keep me');
     assert.match(cli(['run', s, '--target', target, '--run-id', 'reports']).err, /not a run/);
     assert.match(cli(['run', s, '--target', target, '--run-id', 'reports', '--detach']).err, /not a run/);
-    assert.deepEqual(fs.readdirSync(path.join(target, '.crossflow/reports')), ['q3.txt'], 'not even a log file was added');
+    assert.deepEqual(fs.readdirSync(runDirOf(target, 'reports')), ['q3.txt'], 'not even a log file was added');
   });
   test('a run that cannot start leaves no folder behind', () => {
     const target = folder('t');
     const broken = write('s.mjs', 'export default 1;');
     assert.equal(cli(['run', broken, '--target', target, '--run-id', 'x1']).code, 2);
     assert.equal(cli(['run', broken, '--target', target, '--run-id', 'x2', '--detach']).code, 2);
-    assert.deepEqual(fs.readdirSync(path.join(target, '.crossflow')), []);
+    assert.deepEqual(fs.readdirSync(recordsRoot(target)), []);
   });
   test('clean: a stray word is refused, and a folder that only looks like a run is kept', () => {
     const target = folder('t');
     cli(['run', script('return 1;'), '--target', target, '--run-id', 'mine']);
-    const stranger = path.join(target, '.crossflow/reports');
+    const stranger = runDirOf(target, 'reports');
     fs.mkdirSync(stranger);
     fs.writeFileSync(path.join(stranger, 'journal.jsonl'), 'null\n7\n{"type":"run_end","status":"done"}\n');
     assert.match(cli(['run', script('return 1;'), '--target', target, '--resume', 'reports']).err, /not a crossflow run/);
     assert.match(cli(['run', script('return 1;'), '--target', target, '--resume', 'reports', '--detach']).err, /not a crossflow run/);
     assert.deepEqual(fs.readdirSync(stranger), ['journal.jsonl'], 'nothing was written into it');
     assert.match(cli(['clean', 'mine', '--older-than-days', '0', '--yes', '--target', target]).err, /takes no names/);
-    assert.ok(fs.existsSync(path.join(target, '.crossflow/mine')), 'nothing was removed');
+    assert.ok(fs.existsSync(runDirOf(target, 'mine')), 'nothing was removed');
     const out = cli(['clean', '--older-than-days', '0', '--yes', '--target', target]).out;
     assert.match(out, /removed mine/);
     assert.match(out, /kept reports: not recognised/);
     assert.ok(fs.existsSync(stranger));
   });
   test('an ending with no beginning is not a finished run', () => {
-    const dir = path.join(folder('t'), '.crossflow/r1');
+    const dir = runDirOf(folder('t'), 'r1');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'journal.jsonl'), '{"type":"run_end","status":"done"}\n');
     assert.equal(loadState(dir).status, 'crashed');
@@ -614,7 +614,7 @@ describe('found in review', () => {
       const target = folder('t');
       const r = cli(['run', script(`throw ${thrown};`), '--target', target, '--run-id', 'r1']);
       assert.equal(r.code, 1);
-      assert.equal(loadState(path.join(target, '.crossflow/r1')).status, 'failed');
+      assert.equal(loadState(runDirOf(target, 'r1')).status, 'failed');
     }
   });
   test('two follow-ups sent at once to one conversation go one after the other', async () => {
@@ -630,7 +630,7 @@ describe('found in review', () => {
   test('the lock: a dead taker is cleared away, and a lock copied from another folder is nobody here', () => {
     const target = folder('t');
     cli(['run', script('return 1;'), '--target', target, '--run-id', 'r1']);
-    const dir = path.join(target, '.crossflow/r1');
+    const dir = runDirOf(target, 'r1');
     fs.mkdirSync(path.join(dir, 'run.lock.guard'));
     fs.writeFileSync(path.join(dir, 'run.lock.guard/owner-999999-1-deadbeef'), '');
     assert.equal(cli(['run', script('return 1;'), '--target', target, '--resume', 'r1']).code, 0);
@@ -665,14 +665,19 @@ describe('found in review', () => {
     assert.throws(() => resolveOptions({ resume: '--dangerously-skip-permissions' }), /resume must be a session id/);
   });
   test("a write-enabled agent cannot reach crossflow's own records or what the CLI writes for it", () => {
-    const target = folder('t');
-    const argvOfSolo = (provider) => JSON.parse(cli(['solo', '--provider', provider, '--target', target, '--prompt', 'x', '--sandbox', 'workspace-write'], { FAKE_MODE: 'argv' }).json().result).argv;
-    const claudeArgs = argvOfSolo('claude');
+    const target = gitRepo();
+    const run = (provider) => cli(['solo', '--provider', provider, '--target', target, '--prompt', 'x', '--sandbox', 'workspace-write'], { FAKE_MODE: 'argv' }).json();
+    const claudeRun = run('claude');
+    assert.ok(!claudeRun.artifacts.startsWith(target), 'the journal and results are kept outside the project');
+    assert.ok(!fs.existsSync(path.join(target, '.crossflow')), 'nothing of the run is in the project unless a worktree is made');
+    const claudeArgs = JSON.parse(claudeRun.result).argv;
     assert.equal(claudeArgs[claudeArgs.indexOf('--setting-sources') + 1], '', 'no settings files, so no hooks');
     const settings = JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]);
-    const records = `/${path.join(target, '.crossflow')}`;
-    assert.deepEqual([settings.sandbox.filesystem.denyWrite, settings.permissions.deny], [[records], [`Edit(${records}/**)`]]);
-    const codexArgs = argvOfSolo('codex');
+    // Closed to a writer: the other agents' worktrees, and what git would run.
+    const closed = ['.crossflow', '.git/config', '.git/hooks', '.git/config.worktree'].map((p) => `/${path.join(target, p)}`);
+    assert.deepEqual(settings.sandbox.filesystem.denyWrite, closed);
+    assert.deepEqual(settings.permissions.deny, closed.flatMap((p) => [`Edit(${p})`, `Edit(${p}/**)`]));
+    const codexArgs = JSON.parse(run('codex').result).argv;
     assert.ok(codexArgs.includes('features.hooks=false'));
     assert.ok(!codexArgs[codexArgs.indexOf('-o') + 1].startsWith(target), 'its last message is written outside the project');
   });
@@ -709,7 +714,7 @@ describe('found in review', () => {
     };`);
     const run = (word, ...more) => {
       cli(['run', s, '--target', target, '--args-json', JSON.stringify({ word }), ...more], { FAKE_MODE: 'ok' });
-      return JSON.parse(fs.readFileSync(path.join(target, '.crossflow/conv/result.json'), 'utf8')).result;
+      return JSON.parse(fs.readFileSync(path.join(runDirOf(target, 'conv'), 'result.json'), 'utf8')).result;
     };
     assert.deepEqual(run('RED', '--run-id', 'conv'), [false, false, false]);
     assert.deepEqual(run('RED', '--resume', 'conv'), [true, true, true]);
@@ -723,11 +728,12 @@ describe('found in review', () => {
     assert.match(cli(['logs', 'twin', '--target', target]).err, /both a run and an agent/);
     assert.equal(cli(['logs', 'newer', 'twin', '--target', target]).code, 0);
   });
-  test('a follow-up refuses a run folder that came from another copy of the project', () => {
-    const [target, copy] = [folder('t'), folder('copy')];
-    const first = solo('claude', 'ok', target).json();
-    fs.cpSync(path.join(target, '.crossflow'), path.join(copy, '.crossflow'), { recursive: true });
-    assert.match(cli(['send', first.runId, '--target', copy, '--prompt', 'more'], { FAKE_MODE: 'ok' }).err, /another copy of the project/);
+  test("a copy of the project does not inherit the original's runs", () => {
+    const [target, copy] = [gitRepo(), folder('copy')];
+    const first = solo('claude', 'make-file', target, '--sandbox', 'workspace-write', '--isolation', 'worktree').json();
+    fs.cpSync(target, copy, { recursive: true }); // with its .crossflow worktree folder
+    assert.match(cli(['send', first.runId, '--target', copy, '--prompt', 'more'], { FAKE_MODE: 'ok' }).err, /no run/);
+    assert.match(cli(['list', '--target', copy]).out, /no runs yet/);
   });
   test('a stopped run tells the status line that nothing is still working', () => {
     const beacon = new StatusBeacon({ id: 'r_stop', name: 'n', target: folder('t') });
@@ -738,7 +744,7 @@ describe('found in review', () => {
   });
   test('stop leaves a process alone when it cannot confirm it is the run', () => {
     const target = folder('t');
-    const dir = path.join(target, '.crossflow/r_old');
+    const dir = runDirOf(target, 'r_old');
     new lib.Journal(path.join(dir, 'journal.jsonl')).append({ type: 'run_start', runId: 'r_old' });
     fs.writeFileSync(path.join(dir, 'run.lock'), JSON.stringify({ pid: process.pid })); // no start time
     assert.match(cli(['stop', 'r_old', '--target', target]).err, /cannot confirm/);

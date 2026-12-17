@@ -107,7 +107,7 @@ A misspelt option is an error, not a silent default.
 | `sandbox` | Claude agent | Codex agent |
 | --- | --- | --- |
 | `read-only` | No edit tools. The operating system blocks shell writes to the project. | Codex's own read-only sandbox. |
-| `workspace-write` | Edits and shell writes inside its folder only, and not in `.crossflow/`. | Codex's workspace-write sandbox: its folder and the system's temp folders, no network for commands and no extra writable folders, whatever your own Codex config allows. |
+| `workspace-write` | Edits and shell writes inside its folder only, except other agents' worktrees and git's settings and hooks. | Codex's workspace-write sandbox: its folder and the system's temp folders, no network for commands and no extra writable folders, whatever your own Codex config allows. |
 | `danger-full-access` | No limits. With it, a worktree is only a starting folder, not a fence. | The same. |
 
 By default agents are also **lean**: a shell, files and the web, and nothing else. This matters more than it sounds. A plain `codex exec` inherits everything connected to your account, and on one machine that was 519 tools, including ones that deploy sites, change scheduled jobs and write to analytics, all outside the file sandbox. Lean agents also use about a third of the input tokens. Lean agents load no settings files either, yours or the project's, so no hooks run: a hook runs outside the sandbox, and a project's settings are files that an earlier agent could have written. `tools: 'all'` turns all of this back on.
@@ -123,7 +123,8 @@ Also by default:
 - **Project rules still apply.** `CLAUDE.md` and `AGENTS.md` load for every agent.
 - **No login handling.** crossflow never reads, stores or passes on a login token.
 
-- **Its own records are not trusted blindly.** Run folders sit in the project, where a write-enabled agent may reach them. So a follow-up can be kept narrow by what the journal says but is only made wide by a flag, session ids are checked before they reach a command line, the last message a CLI writes for an agent goes to a private folder outside the project, and git is never allowed to run programs named by a folder an agent wrote in.
+- **Its own records are out of reach.** They are kept outside the project. On top of that, a follow-up is only made wide by a flag, never by what a record says, session ids are checked before they reach a command line, and git is never allowed to run programs named by a folder an agent wrote in.
+- **Git's settings and hooks are closed to writers.** Git runs what they name the next time anyone uses the repository. Codex keeps `.git` read-only by itself; Claude writers are denied `.git/config` and `.git/hooks`.
 
 These are guard rails for well-meant agents, not a wall against hostile code. A write-enabled agent that is not in a worktree of its own can still change the project it was pointed at, including the files other agents will read. Use a container or a virtual machine for code you do not trust.
 
@@ -144,7 +145,7 @@ These are guard rails for well-meant agents, not a wall against hostile code. A 
 
 Exit codes: `0` done, `1` failed, `2` bad usage, `3` still running (`wait`), `4` the run finished but some agents failed.
 
-Everything about a run is in `<project>/.crossflow/<run>/`: `result.json` (answers, totals, failures, worktrees), `journal.jsonl` (every event) and `agents/<id>/` (prompt, raw events, answer). The folder is hidden from `git status` without touching your `.gitignore`.
+A run keeps its records outside your project, in `~/.claude/crossflow-state/runs/<project>/<run>/`: `result.json` (answers, totals, failures, worktrees), `journal.jsonl` (every event) and `agents/<id>/` (prompt, raw events, answer). Every command prints the path it wrote, and `crossflow list --json` has each run's folder. They are outside the project because crossflow acts on them later from outside any sandbox, so no agent may be able to change them. Only worktrees are in the project, in `.crossflow/<run>/wt/<agent>/`, hidden from `git status` without touching your `.gitignore`.
 
 **Resuming.** `--resume RUN` replays finished agents for free and runs the rest. Agents are matched by their prompt and options, not their order. So if you add a new step that changes files, an unchanged later agent that reads those files still replays its old answer; start a fresh run in that case.
 

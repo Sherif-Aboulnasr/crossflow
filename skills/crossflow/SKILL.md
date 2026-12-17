@@ -79,6 +79,6 @@ Each agent there must finish inside about 9 minutes. For longer work run `crossf
 - `crossflow status RUN`, `crossflow logs RUN AGENT`: progress, and what one agent did.
 - `crossflow send RUN AGENT --prompt "…"`: a follow-up to a finished agent, which keeps its memory.
 - `crossflow open RUN AGENT --print`: the command that reopens an agent as a normal chat. Give it to the user when they want to talk to that agent.
-- `<repo>/.crossflow/RUN/result.json`: every answer, plus `failures` and `worktrees` to collect.
+- `result.json`: every answer, plus `failures` and `worktrees` to collect. Each command prints its path (`result: …`); it is outside the repo, under `~/.claude/crossflow-state/runs/`.
 
 **Check before you report.** Read the answers, confirm important claims in the code yourself, and say which agents failed. An agent that failed with `quota`, `auth`, `billing` or `environment` needs the user, not a retry. Do not quietly do the failed agent's job yourself and present it as the other model's opinion.

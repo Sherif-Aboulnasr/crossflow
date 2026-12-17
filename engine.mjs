@@ -96,7 +96,13 @@ const observed = (promise) => {
   return promise;
 };
 
-export function createRunContext({ runDir, target, meta = {}, args, journal, resumeCache, dryRun = false, maxConcurrent, maxTokens, defaultProvider }) {
+// runDir holds the run's records and is not a place agents can write. worktreeRoot is where this
+// run's worktrees go (in the project). protect lists folders a write-enabled agent that is not in a
+// worktree of its own must still not write to: the other agents' worktrees.
+export function createRunContext({
+  runDir, target, meta = {}, args, journal, resumeCache, dryRun = false, maxConcurrent, maxTokens, defaultProvider,
+  worktreeRoot = path.join(runDir, 'wt'), protect = [],
+}) {
   const askedConcurrency = positive(maxConcurrent, '--max-concurrent') ?? positive(meta.maxConcurrent, 'meta.maxConcurrent');
   const overall = new Semaphore(askedConcurrency ?? DEFAULTS.maxConcurrent);
   const perProvider = Object.fromEntries(Object.values(PROVIDERS).map((p) => [p.name, new Semaphore(askedConcurrency ?? p.maxConcurrent)]));
@@ -265,7 +271,7 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
         // hooks, and nothing may start after a stop.
         const late = blocked(provider) ?? (pastDeadline() ? new Error('not started: its deadline had already passed') : null);
         if (late) throw late;
-        const dir = path.join(runDir, 'wt', id);
+        const dir = path.join(worktreeRoot, id);
         worktreeBase = await addWorktree(target, dir);
         worktree = dir;
         facts.cwd = dir;
@@ -294,7 +300,7 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
         if (!why) {
           invocation = await provider.invocation({
             ...choice, bin, prompt: fullPrompt, cwd, schema: opts.schema, schemaFile, outFile, label, isolated,
-            protect: [path.dirname(runDir)], // every run's records, this one's included
+            protect, privateDir: outDir,
           });
           // Again: all of it can change while the line above waits, the time left included.
           why = blocked(provider);
@@ -438,7 +444,7 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
 
 // What a finished run adds up to, for result.json and the closing line. The worktree list comes
 // from the disk, so it also has those left by earlier parts of a resumed run.
-export function summarize(reports, runDir) {
+export function summarize(reports, runDir, worktreeRoot = path.join(runDir, 'wt')) {
   const byProvider = {};
   const real = reports.filter((r) => !r.dryRun);
   for (const r of real) {
@@ -453,7 +459,7 @@ export function summarize(reports, runDir) {
     if (r.costUsd != null) p.costUsd = (p.costUsd ?? 0) + r.costUsd;
   }
   const labels = new Map(Journal.read(path.join(runDir, 'journal.jsonl')).filter((ev) => ev.type === 'agent_queued').map((ev) => [ev.id, ev.label]));
-  const root = path.join(runDir, 'wt');
+  const root = worktreeRoot;
   const left = fs.existsSync(root) ? fs.readdirSync(root) : [];
   return {
     byProvider,

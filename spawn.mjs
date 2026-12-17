@@ -268,6 +268,7 @@ export function runOnce({ provider, bin, invocation, cwd, eventsFile, stderrFile
 // from the place recorded then, never from what the folder says later.
 const NO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
 
+export const runGit = (args, cwd) => git(args, cwd);
 async function git(args, cwd) {
   // Time-limited: git can hang on a lock or a slow disk.
   const r = await capture('git', [...NO_PROGRAMS, ...args], { cwd, timeoutMs: 120_000 });

@@ -11,7 +11,7 @@ import { PROVIDERS, SESSION_ID, getProvider, resolveOptions } from './providers/
 import { PARENT_SESSION_VARS, without } from './providers/shared.mjs';
 import { fmtDur, fmtTokens, renderState, shortModel, stateAsJson, watchRun } from './render.mjs';
 import {
-  RUNS, SOLO_PREFIX, UsageError, allRuns, checkNewRunId, checkRunId, describeRun, findRun, hideFromGit, isRun, loadState, lockHolder, lockRun, removeRun,
+  RUNS, SOLO_PREFIX, UsageError, allRuns, checkNewRunId, checkRunId, describeRun, findRun, hideFromGit, isRun, loadState, lockHolder, lockRun, removeRun, runDirOf, worktreesOf,
 } from './runs.mjs';
 import { killAll } from './spawn.mjs';
 import { StatusBeacon, isAlive, sweepStaleBeacons } from './state.mjs';
@@ -155,14 +155,15 @@ function reserveRunFolder(runDir, runId) {
 // A run can only be continued if the folder's journal says it is that run. A folder that merely
 // holds a file called journal.jsonl is somebody else's, and must not be written into.
 function requireRun(runDir, runId, target) {
-  if (!fs.existsSync(path.join(runDir, 'journal.jsonl'))) fail(`cannot resume: no run "${runId}" under ${path.join(target, RUNS)}`);
+  if (!fs.existsSync(path.join(runDir, 'journal.jsonl'))) fail(`cannot resume: no run "${runId}" for ${target}`);
   if (!isRun(runDir, runId)) fail(`cannot resume: ${runDir} is not a crossflow run called "${runId}"`);
 }
 
 async function execute({ target, runId, name, kind = 'run', resuming = false, startInfo = {}, contextOptions = {}, body }) {
-  const runDir = path.join(target, RUNS, runId);
+  const runDir = runDirOf(target, runId);
   const journalFile = path.join(runDir, 'journal.jsonl');
   const resultFile = path.join(runDir, 'result.json');
+  const worktreeRoot = worktreesOf(target, runId);
   // A detached start made the folder for us and says so.
   const handedOver = process.env.CROSSFLOW_RESERVED === runDir;
   let undo = () => {};
@@ -185,7 +186,7 @@ async function execute({ target, runId, name, kind = 'run', resuming = false, st
     resumeCache = resuming ? loadResumeCache(runDir) : undefined;
     journal = new Journal(journalFile, (ev) => beacon?.observe(ev));
     try {
-      context = createRunContext({ runDir, target, journal, resumeCache, ...contextOptions });
+      context = createRunContext({ runDir, target, journal, resumeCache, worktreeRoot, protect: [path.join(target, RUNS)], ...contextOptions });
     } catch (err) {
       fail(err.message);
     }
@@ -212,7 +213,7 @@ async function execute({ target, runId, name, kind = 'run', resuming = false, st
   let final = null;
   const save = (status, result, error) => {
     if (final) return final; // a late signal must not replace a finished result
-    const totals = summarize(context.reports(), runDir);
+    const totals = summarize(context.reports(), runDir, worktreeRoot);
     const record = { runId, name, status, finishedAt: new Date().toISOString(), error: error ?? null, ...totals };
     let text;
     try {
@@ -269,7 +270,7 @@ async function execute({ target, runId, name, kind = 'run', resuming = false, st
 // Starts the same command again in the background and comes back once that process says, in the
 // journal, that it has begun. A run that cannot start is reported here and now.
 async function startDetached(command, rest, target, runId, resuming) {
-  const runDir = path.join(target, RUNS, runId);
+  const runDir = runDirOf(target, runId);
   const journalFile = path.join(runDir, 'journal.jsonl');
   let undo = () => {};
   // Before the log is opened: opening it must never touch a folder that is not this run's.
@@ -345,7 +346,7 @@ async function runScript(command, { flags, positional }, rest) {
   }
 
   const scriptHash = sha256(fs.readFileSync(file));
-  const earlier = resuming ? Journal.read(path.join(target, RUNS, runId, 'journal.jsonl')).filter((ev) => ev.type === 'run_start').pop() : null;
+  const earlier = resuming ? Journal.read(path.join(runDirOf(target, runId), 'journal.jsonl')).filter((ev) => ev.type === 'run_start').pop() : null;
   const changed = Boolean(earlier?.scriptHash) && earlier.scriptHash !== scriptHash;
   print(`crossflow run ${runId}\n  watch: crossflow watch ${runId} --target ${quoted(target)}`);
   const { status, error, totals, file: resultFile } = await execute({

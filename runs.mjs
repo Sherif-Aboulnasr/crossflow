@@ -3,12 +3,22 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Journal } from './lib.mjs';
+import { Journal, sha256 } from './lib.mjs';
 import { parseState } from './render.mjs';
-import { isAlive } from './state.mjs';
+import { STATE_DIR, isAlive } from './state.mjs';
 
+// A run lives in two places.
+//   Its records (journal, each agent's files, result, lock) are outside the project, under the
+//   state folder, in a folder named after the project's real path. crossflow reads them back and
+//   acts on them from outside any sandbox (a follow-up takes its limits from the journal), so they
+//   must be where no agent can write.
+//   Its worktrees are inside the project, in .crossflow/<run>/wt/<agent>, because an agent working
+//   in one has to see the project's own rule files above it.
 export const RUNS = '.crossflow';
 export const SOLO_PREFIX = 's_';
+export const recordsRoot = (target) => path.join(STATE_DIR, 'runs', sha256(realDir(target)).slice(0, 16));
+export const runDirOf = (target, id) => path.join(recordsRoot(target), id);
+export const worktreesOf = (target, id) => path.join(target, RUNS, id, 'wt');
 
 // A mistake by the caller: printed as one line, exit code 2.
 export class UsageError extends Error {}
@@ -26,12 +36,12 @@ export function checkNewRunId(id) {
 const journalOf = (runDir) => path.join(runDir, 'journal.jsonl');
 
 export function allRuns(target) {
-  const root = path.join(target, RUNS);
+  const root = recordsRoot(target);
   if (!fs.existsSync(root)) return [];
   return fs.readdirSync(root).flatMap((id) => {
     const dir = path.join(root, id);
     // The journal's own time, not the folder's: a resume appends to it without touching the folder.
-    return fs.existsSync(journalOf(dir)) ? [{ id, dir, at: fs.statSync(journalOf(dir)).mtimeMs }] : [];
+    return fs.existsSync(journalOf(dir)) ? [{ id, dir, wt: worktreesOf(target, id), at: fs.statSync(journalOf(dir)).mtimeMs }] : [];
   }).sort((a, b) => b.at - a.at);
 }
 
@@ -39,7 +49,7 @@ export function findRun(target, id = 'latest') {
   const runs = allRuns(target);
   // `latest` means the latest fleet; single agents only count when there is nothing else.
   const run = id === 'latest' ? runs.find((r) => !r.id.startsWith(SOLO_PREFIX)) ?? runs[0] : runs.find((r) => r.id === checkRunId(id));
-  if (!run) throw new UsageError(id === 'latest' ? `no runs yet under ${path.join(target, RUNS)}` : `no run "${id}" under ${path.join(target, RUNS)}`);
+  if (!run) throw new UsageError(id === 'latest' ? `no runs yet for ${target}` : `no run "${id}" for ${target}`);
   return run;
 }
 
@@ -218,7 +228,7 @@ export function loadState(runDir) {
 export function describeRun(run) {
   const state = loadState(run.dir);
   const agents = [...state.agents.values()];
-  const worktrees = path.join(run.dir, 'wt');
+  const worktrees = run.wt;
   return {
     id: run.id, name: state.run?.name ?? null, status: state.status, ageMs: Date.now() - run.at,
     // Its journal says, in its own words, that it is this run. A folder that merely holds a file
@@ -242,9 +252,19 @@ export function removeRun(run) {
   } catch {
     return false;
   }
-  const worktrees = path.join(run.dir, 'wt');
+  const worktrees = run.wt;
   const changed = fs.statSync(journalOf(run.dir), { throwIfNoEntry: false })?.mtimeMs !== run.at || (fs.existsSync(worktrees) && fs.readdirSync(worktrees).length);
   if (changed) unlock();
-  else fs.rmSync(run.dir, { recursive: true, force: true });
+  else {
+    fs.rmSync(run.dir, { recursive: true, force: true });
+    // What it left in the project: folders that are empty by now. Anything in them stays.
+    for (const dir of [worktrees, path.dirname(worktrees), path.dirname(path.dirname(worktrees))]) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        break;
+      }
+    }
+  }
   return !changed;
 }
