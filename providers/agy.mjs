@@ -107,8 +107,11 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
     const inner = scratch.filter((p) => isInside(p, realCwd));
     if (inner.length) lines.push(`(allow file-write* ${inner.map(sub).join(' ')})`);
   }
-  // This agent's own cache folder, wherever the rules above left it.
-  if (cacheDir) lines.push(`(allow file-write* ${sub(realpathLoose(cacheDir))})`);
+  // This agent's own cache folder, wherever the rules above left it. Named through its parent,
+  // which the agent cannot write: the folder itself is the agent's, and following a link it put
+  // there would open whatever the link points at.
+  const cache = cacheDir ? path.join(realpathLoose(path.dirname(cacheDir)), path.basename(cacheDir)) : null;
+  if (cache) lines.push(`(allow file-write* ${sub(cache)})`);
   lines.push(
     `(deny file-write* ${sub(realpathLoose(path.join(home, '.gemini')))})`,
     `(allow file-write* ${state.join(' ')})`,
@@ -124,7 +127,7 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
   // The rules above name folders by path, and a folder that is moved takes its contents out from
   // under them. So nothing they name, and nothing above it, may be moved or removed.
   const pinned = new Set();
-  for (const start of [realCwd, ...closed, ...gitOwn]) {
+  for (const start of [realCwd, ...closed, ...gitOwn, ...(cache ? [cache] : [])]) {
     for (let dir = start; ; dir = path.dirname(dir)) {
       pinned.add(dir);
       if (dir === path.dirname(dir)) break;
@@ -307,11 +310,11 @@ export const agy = {
     if (!privateDir) throw new ProviderError('setup', 'no private folder for the sandbox profile; refusing to run unsandboxed');
     const git = sandbox === 'workspace-write' ? await gitFolders(cwd) : { gitDir: null, closed: [] };
     const profile = path.join(privateDir, 'sandbox.sb');
-    const cacheDir = path.join(privateDir, 'cache');
-    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    // A new one for every attempt: an earlier attempt of this agent could write the last one.
+    const cacheDir = fs.mkdtempSync(path.join(realpathLoose(privateDir), 'cache-'));
     fs.writeFileSync(profile, sandboxProfile({ mode: sandbox, cwd, protect, gitDir: git.gitDir, gitClosed: git.closed, cacheDir }));
     // sandbox-exec replaces itself with agy, so the process crossflow tracks and ends is agy.
-    const caches = cacheEnv(env, realpathLoose(cacheDir));
+    const caches = cacheEnv(env, cacheDir);
     for (const dir of Object.values(caches)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return { command: SANDBOX_EXEC(), args: ['-f', profile, bin, ...args], env: { ...env, ...caches }, stdin: prompt, notes: [] };
   },

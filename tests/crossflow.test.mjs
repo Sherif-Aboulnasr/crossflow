@@ -596,6 +596,9 @@ describe('antigravity (agy)', () => {
     // Its own cache folder is open even though the folder around it is closed.
     assert.equal(run('/bin/sh', '-c', `echo x > '${mine}/a'`).status, 0);
     assert.notEqual(run('/bin/sh', '-c', `echo x > '${path.dirname(mine)}/sandbox.sb'`).status, 0);
+    // And it cannot be swapped for a link to somewhere else, which a later attempt would follow.
+    assert.notEqual(run('/bin/sh', '-c', `rm -rf '${mine}' && ln -s '${home}' '${mine}'`).status, 0);
+    assert.ok(fs.lstatSync(mine).isDirectory());
     // Outside the agent's folder and outside the temp folders: this folder of tests.
     const outside = path.join(HERE, '.sandbox-probe');
     assert.notEqual(run('/bin/sh', '-c', `echo x > '${outside}'`).status, 0);
