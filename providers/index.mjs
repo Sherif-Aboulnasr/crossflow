@@ -1,12 +1,13 @@
+import { agy } from './agy.mjs';
 import { claude } from './claude.mjs';
 import { codex } from './codex.mjs';
 import { SANDBOXES, TOOLSETS } from './shared.mjs';
 
-export const PROVIDERS = { claude, codex };
+export const PROVIDERS = { claude, codex, agy };
 
 export function getProvider(name) {
   if (!Object.hasOwn(PROVIDERS, name)) {
-    throw new Error(`unknown provider "${name}" (use ${Object.keys(PROVIDERS).join(' | ')})`);
+    throw new Error(`unknown provider "${name}" (use ${Object.keys(PROVIDERS).join(' | ')}${/gemini|google|antigravity/i.test(String(name)) ? '; Gemini models run through agy' : ''})`);
   }
   return PROVIDERS[name];
 }
@@ -32,8 +33,10 @@ export function resolveOptions(opts = {}, defaultProvider = 'codex') {
     if (!AGENT_OPTIONS.has(key)) throw new Error(`unknown agent option "${key}" (use ${[...AGENT_OPTIONS].join(', ')})`);
   }
   const provider = getProvider(opts.provider ?? defaultProvider);
-  const model = opts.model ?? provider.defaults.model;
-  const effort = opts.effort ?? provider.defaults.effort;
+  // A provider whose efforts depend on the model settles both together (pick).
+  const { model, effort } = provider.pick
+    ? provider.pick(opts.model ?? undefined, opts.effort ?? null)
+    : { model: opts.model ?? provider.defaults.model, effort: opts.effort ?? provider.defaults.effort };
   const sandbox = opts.sandbox ?? 'workspace-write';
   const tools = opts.tools ?? 'lean';
   provider.checkModel(model);

@@ -17,7 +17,7 @@ export function leaveChildRunning() {
 }
 
 export function envReport() {
-  const names = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'CROSSFLOW_DEPTH'];
+  const names = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'ANTIGRAVITY_CSRF_TOKEN', 'CROSSFLOW_DEPTH'];
   return Object.fromEntries(names.map((n) => [n, process.env[n] ?? null]));
 }
 

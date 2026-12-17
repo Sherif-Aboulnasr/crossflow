@@ -1,4 +1,4 @@
-// node --test tests/   No quota, no network: both CLIs are stand-ins (fake-codex, fake-claude).
+// node --test tests/   No quota, no network: every CLI is a stand-in (fake-codex, fake-claude, fake-agy).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,10 +14,12 @@ const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crossflow-tes
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 // A clean environment: these tests may themselves run inside a Claude or Codex chat.
-for (const name of Object.keys(process.env)) if (/^(CLAUDE|CODEX|CROSSFLOW|ANTHROPIC)/.test(name)) delete process.env[name];
+for (const name of Object.keys(process.env)) if (/^(CLAUDE|CODEX|CROSSFLOW|ANTHROPIC|GEMINI|GOOGLE|AGY|ANTIGRAVITY)/.test(name)) delete process.env[name];
 Object.assign(process.env, {
   CROSSFLOW_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'),
   CROSSFLOW_CLAUDE_BIN: path.join(HERE, 'fake-claude.mjs'),
+  CROSSFLOW_AGY_BIN: path.join(HERE, 'fake-agy.mjs'),
+  CROSSFLOW_SANDBOX_EXEC: path.join(HERE, 'fake-sandbox-exec.sh'), // the real one cannot start inside another sandbox
   CROSSFLOW_STATE_DIR: path.join(TMP, 'state'), // never flash a badge in the real status line
   CROSSFLOW_RETRY_BASE_MS: '1',
   FAKE_CHILD_FILE: path.join(TMP, 'child.pid'),
@@ -29,9 +31,15 @@ const { parseState, renderState } = await import('../render.mjs');
 const { loadState, recordsRoot, runDirOf } = await import('../runs.mjs');
 const { resolveOptions } = await import('../providers/index.mjs');
 const { classifyFailure } = await import('../providers/shared.mjs');
+const agyModule = await import('../providers/agy.mjs');
 const { StatusBeacon, STATE_DIR, isAlive, sweepStaleBeacons } = await import('../state.mjs');
 
-const BOTH = ['codex', 'claude'];
+const ALL = ['codex', 'claude', 'agy'];
+const FAKE = {
+  codex: { session: 't_fake', usage: { in: 1200, cachedIn: 200, out: 340 } },
+  claude: { session: 'c_fake', usage: { in: 1000, cachedIn: 900, out: 55 } },
+  agy: { session: 'g_fake', usage: { in: 1100, cachedIn: 300, out: 70 } },
+};
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const folder = (name) => fs.mkdtempSync(path.join(TMP, `${name}-`));
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -68,14 +76,14 @@ const SCHEMA = {
   properties: { findings: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['severity', 'line'], properties: { severity: { type: 'string', enum: ['high', 'low'] }, line: { type: 'integer' } } } } },
 };
 
-describe('both providers behave the same', () => {
-  for (const provider of BOTH) {
+describe('every provider behaves the same', () => {
+  for (const provider of ALL) {
     test(`${provider}: an answer, its session and its tokens come back`, async () => {
       const e = engine('ok');
       const r = await e.agentReport('go', { provider });
       assert.deepEqual([r.status, JSON.parse(r.result).from], ['done', provider]);
-      assert.equal(r.sessionId, provider === 'codex' ? 't_fake' : 'c_fake');
-      assert.deepEqual(r.usage, provider === 'codex' ? { in: 1200, cachedIn: 200, out: 340 } : { in: 1000, cachedIn: 900, out: 55 });
+      assert.equal(r.sessionId, FAKE[provider].session);
+      assert.deepEqual(r.usage, FAKE[provider].usage);
       assert.deepEqual(e.events('activity').map((a) => a.text), ['rg -n foo']);
     });
 
@@ -95,7 +103,7 @@ describe('both providers behave the same', () => {
       assert.deepEqual(rs.map((r) => r.fatalReason), ['quota', 'skipped', 'skipped']);
       assert.equal(e.events('agent_attempt').length, 0);
       process.env.FAKE_MODE = 'ok';
-      const other = BOTH.find((p) => p !== provider);
+      const other = ALL.find((p) => p !== provider);
       assert.equal((await e.agentReport('x', { provider: other })).status, 'done');
     });
 
@@ -112,12 +120,13 @@ describe('both providers behave the same', () => {
     });
 
     test(`${provider}: an agent does not inherit the parent chat or a paid API key`, () => {
-      const env = { FAKE_MODE: 'argv', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'parent', CODEX_THREAD_ID: 'parent', ANTHROPIC_API_KEY: 'k', CODEX_API_KEY: 'k' };
+      const env = { FAKE_MODE: 'argv', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'parent', CODEX_THREAD_ID: 'parent', ANTHROPIC_API_KEY: 'k', CODEX_API_KEY: 'k', GEMINI_API_KEY: 'k', ANTIGRAVITY_CSRF_TOKEN: 't' };
       const seen = JSON.parse(cli(['solo', '--provider', provider, '--target', folder('t'), '--prompt', 'x'], env).json().result).env;
       assert.equal(seen.CLAUDECODE, null);
       assert.equal(seen.CLAUDE_CODE_SESSION_ID, null);
       assert.equal(seen.CODEX_THREAD_ID, null);
-      assert.deepEqual([seen.ANTHROPIC_API_KEY, seen.CODEX_API_KEY], [null, null], "neither its own key nor the other provider's");
+      assert.deepEqual([seen.ANTHROPIC_API_KEY, seen.CODEX_API_KEY, seen.GEMINI_API_KEY], [null, null, null], "neither its own key nor another provider's");
+      assert.equal(seen.ANTIGRAVITY_CSRF_TOKEN, null, 'nor an Antigravity session');
       assert.equal(seen.CROSSFLOW_DEPTH, '1');
     });
   }
@@ -209,7 +218,7 @@ describe('answers', () => {
     assert.match(r.error, /findings\[0\]\.severity/);
     assert.equal(e.events('agent_attempt').length, 1);
   });
-  for (const provider of BOTH) {
+  for (const provider of ALL) {
     test(`${provider}: a schema answer comes back as an object`, async () => {
       assert.deepEqual(await engine('ok').agent('go', { provider, schema: { type: 'object' } }), { ok: true, from: provider });
     });
@@ -437,7 +446,7 @@ describe('fleets, follow-ups and upkeep', () => {
     assert.match(bad({ provider: 'claude', agents: [{ label: 'a', prompt: 'x', timeout: 5 }] }), /unknown agent option "timeout"/);
     assert.match(bad({ provider: 'claude', agents: Array(31).fill({ prompt: 'x' }) }), /at most 30/);
   });
-  for (const provider of BOTH) {
+  for (const provider of ALL) {
     test(`${provider}: send continues the same session with the same limits; open prints how to reopen it`, () => {
       const target = folder('t');
       const first = solo(provider, 'ok', target, '--label', 'job', '--effort', 'low').json();
@@ -445,7 +454,8 @@ describe('fleets, follow-ups and upkeep', () => {
       assert.equal(next.code, 0, next.err);
       const argv = JSON.parse(next.json().result).argv;
       assert.ok(argv.includes(first.sessionId));
-      assert.ok(argv.includes(provider === 'codex' ? 'sandbox_mode="read-only"' : 'dontAsk'));
+      // agy's limits are in its sandbox profile, not its arguments; the profile has its own tests.
+      if (provider !== 'agy') assert.ok(argv.includes(provider === 'codex' ? 'sandbox_mode="read-only"' : 'dontAsk'));
       assert.ok(argv.includes(provider === 'codex' ? 'model_reasoning_effort="low"' : 'low'));
       assert.match(cli(['open', first.runId, '--target', target, '--print']).out, new RegExp(`^cd ${target} && ${provider} .*${first.sessionId}\n$`));
     });
@@ -485,6 +495,130 @@ describe('fleets, follow-ups and upkeep', () => {
       assert.equal(r.code, 2);
       assert.match(r.err, message);
     }
+  });
+});
+
+describe('antigravity (agy)', () => {
+  const { sandboxProfile, parseStructured, agy } = agyModule;
+  const profileOf = async (opts, target = folder('t')) => {
+    const copy = path.join(folder('p'), 'profile.sb');
+    process.env.FAKE_PROFILE_COPY = copy;
+    try {
+      const r = await engine('argv', { target }).agentReport('x', { provider: 'agy', ...opts });
+      return { r, argv: r.result && JSON.parse(r.result).argv, profile: fs.existsSync(copy) ? fs.readFileSync(copy, 'utf8') : null };
+    } finally {
+      delete process.env.FAKE_PROFILE_COPY;
+    }
+  };
+
+  test('headless agy: the prompt on stdin, no -p, permissions skipped, and always inside a sandbox profile', async () => {
+    const { argv, profile } = await profileOf({ sandbox: 'read-only', model: 'gemini-4-carbon-low' });
+    assert.ok(!argv.includes('-p') && !argv.includes('--print'));
+    assert.deepEqual(argv.slice(0, 9), ['--output-format', 'stream-json', '--model', 'gemini-4-carbon', '--effort', 'low', '--dangerously-skip-permissions', '--print-timeout', '0s']);
+    assert.ok(argv.includes('--disable-slash-commands'));
+    assert.match(profile, /^\(version 1\)\n\(allow default\)\n\(deny file-write\*\)/);
+  });
+  test('only an explicit danger-full-access runs without the profile', async () => {
+    assert.equal((await profileOf({ sandbox: 'danger-full-access' })).profile, null);
+    assert.notEqual((await profileOf({ sandbox: 'workspace-write' })).profile, null);
+  });
+  test('no sandbox program, no run', async () => {
+    const real = process.env.CROSSFLOW_SANDBOX_EXEC;
+    process.env.CROSSFLOW_SANDBOX_EXEC = '/nonexistent/sandbox-exec';
+    try {
+      const r = await engine('ok').agentReport('x', { provider: 'agy' });
+      assert.deepEqual([r.status, r.fatalReason, r.attempts], ['failed', 'setup', 0]);
+    } finally {
+      process.env.CROSSFLOW_SANDBOX_EXEC = real;
+    }
+  });
+  test('the profile: a reader cannot write its folder; a writer can, but not git, the records or agy\'s own settings', () => {
+    const cwd = gitRepo();
+    const home = '/crossflow-test-home'; // not under a temp folder, which every agent may write
+    const lastRule = (profile, file) => {
+      // The last rule that names the path wins, as in the real thing. Good enough for subpath rules.
+      // A rule may run over several lines; the continuation lines are indented.
+      const rules = profile.replace(/\n\s+/g, ' ').split('\n');
+      const lines = rules.filter((l) => /file-write\*/.test(l) && [...l.matchAll(/\((?:subpath|literal) "([^"]+)"\)/g)].some(([, p]) => file === p || file.startsWith(`${p}/`)));
+      return lines.at(-1)?.startsWith('(allow') ?? false;
+    };
+    const reader = sandboxProfile({ mode: 'read-only', cwd, home });
+    const writer = sandboxProfile({ mode: 'workspace-write', cwd, home, protect: [path.join(cwd, '.crossflow')], gitDir: path.join(cwd, '.git') });
+    assert.equal(lastRule(reader, path.join(cwd, 'a.txt')), false);
+    assert.equal(lastRule(writer, path.join(cwd, 'a.txt')), true);
+    assert.equal(lastRule(writer, path.join(cwd, '.crossflow/r1/wt/a02/x')), false, "another agent's worktree");
+    assert.equal(lastRule(writer, path.join(cwd, '.git/index')), true, 'git status may refresh the index');
+    assert.match(writer, new RegExp(`\\(deny file-write\\* \\(regex #"\\^${cwd.replace(/[.\\/]/g, '\\$&').replace(/\\\//g, '/')}/\\(\\.\\*/\\)\\?\\\\\\.git\\(/\\.\\*\\)\\?\\$"\\)\\)`), 'every .git path in the folder');
+    for (const profile of [reader, writer]) {
+      assert.equal(lastRule(profile, path.join(home, '.gemini/antigravity-cli/settings.json')), false);
+      assert.equal(lastRule(profile, path.join(home, '.gemini/antigravity-cli/conversations/c1')), true);
+      assert.equal(lastRule(profile, path.join(home, '.zshrc')), false);
+      assert.match(profile, /\(deny process-exec .*osascript/);
+    }
+    // An agent in a worktree of its own gets that folder back, and only that one.
+    const wt = path.join(cwd, '.crossflow/r1/wt/a01');
+    const itsGit = path.join(cwd, '.git/worktrees/a01');
+    const inWorktree = sandboxProfile({
+      mode: 'workspace-write', cwd: wt, home, protect: [path.join(cwd, '.crossflow')], gitDir: itsGit, gitClosed: [itsGit, path.join(cwd, '.git'), path.join(wt, '.git')],
+    });
+    assert.equal(lastRule(inWorktree, path.join(wt, 'x')), true);
+    assert.equal(lastRule(inWorktree, path.join(cwd, '.crossflow/r1/wt/a02/x')), false);
+    // The main repository's git folder is closed even when the project sits in a temp folder,
+    // as it does in this test.
+    assert.equal(lastRule(inWorktree, path.join(cwd, '.git/config')), false);
+    assert.equal(lastRule(inWorktree, path.join(itsGit, 'commondir')), false);
+    assert.equal(lastRule(inWorktree, path.join(itsGit, 'index')), true);
+  });
+  test('the real sandbox-exec accepts the profile', { skip: (process.platform !== 'darwin' || process.env.CODEX_SANDBOX) && 'needs macOS, outside another sandbox' }, () => {
+    const cwd = gitRepo();
+    const file = path.join(folder('p'), 'p.sb');
+    fs.writeFileSync(file, sandboxProfile({ mode: 'workspace-write', cwd, protect: [path.join(cwd, '.crossflow')], gitDir: path.join(cwd, '.git') }));
+    const run = (...command) => spawnSync('/usr/bin/sandbox-exec', ['-f', file, ...command], { encoding: 'utf8', cwd });
+    assert.equal(run('/usr/bin/true').status, 0, run('/usr/bin/true').stderr);
+    assert.equal(run('/bin/sh', '-c', 'echo x > ok.txt').status, 0);
+    assert.notEqual(run('/bin/sh', '-c', 'echo x >> .git/config').status, 0);
+    // Outside the agent's folder and outside the temp folders: this folder of tests.
+    const outside = path.join(HERE, '.sandbox-probe');
+    assert.notEqual(run('/bin/sh', '-c', `echo x > '${outside}'`).status, 0);
+    assert.equal(fs.existsSync(outside), false);
+  });
+  test('an answer that starts with a sentence, with agy\'s two extra keys, still fits the schema', async () => {
+    const r = await engine('narrate').agentReport('go', { provider: 'agy', schema: SCHEMA, retries: 0 });
+    assert.deepEqual(r.result, { findings: [{ severity: 'high', line: 3 }] });
+    assert.deepEqual(parseStructured('```json\n{"toolAction": 1}\n```', { properties: { toolAction: {} } }), { toolAction: 1 }, 'a key the schema asks for stays');
+    assert.throws(() => parseStructured('{"a": 1}\nand some more text'));
+  });
+  test('failures that a retry cannot fix are not retried', async () => {
+    for (const [mode, reason] of [['denied', 'permission'], ['quota-notice', 'quota']]) {
+      const r = await engine(mode).agentReport('go', { provider: 'agy', retries: 2 });
+      assert.deepEqual([r.status, r.fatalReason, r.attempts], ['failed', reason, 1], mode);
+    }
+    const died = await engine('died').agentReport('go', { provider: 'agy', retries: 1 });
+    assert.deepEqual([died.status, died.attempts], ['failed', 2]);
+    assert.match(died.error, /ended before finishing/);
+  });
+  test('a lean agent does not run while agy has MCP servers it cannot switch off', async () => {
+    const lean = await engine('extras').agentReport('x', { provider: 'agy' });
+    assert.match(lean.error, /MCP servers set up/);
+    process.env.FAKE_MODE = 'extras';
+    assert.equal((await engine('extras').agentReport('x', { provider: 'agy', tools: 'all' })).status, 'done');
+  });
+  test('models and efforts are checked against what agy takes', () => {
+    assert.deepEqual(agy.pick(), { model: 'gemini-4-neon', effort: 'high' });
+    assert.deepEqual(agy.pick('gemini-pro-orchestrator'), { model: 'gemini-pro-orchestrator', effort: null });
+    assert.deepEqual(agy.pick('some-future-model', 'low'), { model: 'some-future-model', effort: 'low' });
+    assert.throws(() => resolveOptions({ provider: 'agy', model: 'gemini-4-carbon', effort: 'xhigh' }), /takes effort low \| medium \| high/);
+    assert.throws(() => resolveOptions({ provider: 'agy', model: 'sonnet' }), /Claude Code name/);
+    assert.throws(() => resolveOptions({ provider: 'claude', model: 'gemini-4-neon' }), /add provider: 'agy'/);
+    assert.throws(() => resolveOptions({ provider: 'gemini' }), /Gemini models run through agy/);
+  });
+  test('one run can mix all three', () => {
+    const target = folder('t');
+    const spec = write('f.json', { name: 'mix', agents: ALL.map((provider) => ({ label: provider, provider, prompt: 'x' })) });
+    const r = cli(['fleet', spec, '--target', target, '--run-id', 'three'], { FAKE_MODE: 'ok' });
+    assert.equal(r.code, 0, r.err);
+    const { result } = JSON.parse(fs.readFileSync(path.join(runDirOf(target, 'three'), 'result.json'), 'utf8'));
+    assert.deepEqual(result.map((a) => JSON.parse(a.result).from), ALL);
   });
 });
 
@@ -673,8 +807,8 @@ describe('found in review', () => {
     const claudeArgs = JSON.parse(claudeRun.result).argv;
     assert.equal(claudeArgs[claudeArgs.indexOf('--setting-sources') + 1], '', 'no settings files, so no hooks');
     const settings = JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]);
-    // Closed to a writer: the other agents' worktrees, and what git would run.
-    const closed = ['.crossflow', '.git/config', '.git/hooks', '.git/config.worktree'].map((p) => `/${path.join(target, p)}`);
+    // Closed to a writer: the other agents' worktrees, crossflow's records, and git's own folder.
+    const closed = [path.join(target, '.crossflow'), STATE_DIR, path.join(target, '.git')].map((p) => `/${p}`);
     assert.deepEqual(settings.sandbox.filesystem.denyWrite, closed);
     assert.deepEqual(settings.permissions.deny, closed.flatMap((p) => [`Edit(${p})`, `Edit(${p}/**)`]));
     const codexArgs = JSON.parse(run('codex').result).argv;

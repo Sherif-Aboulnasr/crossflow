@@ -2,10 +2,8 @@
 // Runs the installed, unmodified CLI under whatever login it already has. crossflow never reads,
 // stores or passes on a login token. Event and flag names checked against Claude Code 2.1.351.
 import fs from 'node:fs';
-import path from 'node:path';
-import { runGit } from '../spawn.mjs';
 import {
-  CREDENTIAL_VARS, PARENT_SESSION_VARS, ProviderError, commandWorks, insideCodexSandbox, oneLine, refuseWithoutNetwork, without,
+  CREDENTIAL_VARS, PARENT_SESSION_VARS, ProviderError, commandWorks, gitFolders, insideCodexSandbox, oneLine, othersCredentials, realOf, refuseWithoutNetwork, without,
 } from './shared.mjs';
 
 const READ_TOOLS = ['Bash', 'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
@@ -17,32 +15,6 @@ const AGENT_TOOLS = 'Task,Agent,Workflow,CronCreate,CronDelete,RemoteTrigger,Sch
 // own token (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`) is the owner's login and stays.
 const PAID_API_VARS = CREDENTIAL_VARS.claude.filter((name) => name !== 'CLAUDE_CODE_OAUTH_TOKEN');
 const apiBilling = () => process.env.CROSSFLOW_CLAUDE_BILLING === 'api';
-
-// The real path of a folder that may not exist yet. In settings, a leading `//` means absolute,
-// so callers put one more slash in front.
-const realOf = (dir) => {
-  try {
-    return fs.realpathSync(dir);
-  } catch {
-    return path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
-  }
-};
-
-// Where this checkout's git keeps what it will run: its settings and its hooks, and for a linked
-// worktree the pointer file that says where those are. Empty outside a repository.
-async function gitPrograms(cwd) {
-  try {
-    const [gitDir, common] = (await runGit(['-C', cwd, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'])).split('\n');
-    const top = await runGit(['-C', cwd, 'rev-parse', '--show-toplevel']);
-    const pointer = path.join(top, '.git');
-    return [...new Set([
-      path.join(common, 'config'), path.join(common, 'hooks'), path.join(gitDir, 'config.worktree'),
-      ...(fs.statSync(pointer).isFile() ? [pointer] : []),
-    ])];
-  } catch {
-    return [];
-  }
-}
 
 export const claude = {
   name: 'claude',
@@ -62,6 +34,7 @@ export const claude = {
     if (/^(gpt|codex|o\d)/i.test(model ?? '')) {
       throw new Error(`"${model}" is an OpenAI model; add provider: 'codex' or pick a Claude model`);
     }
+    if (/^gemini/i.test(model ?? '')) throw new Error(`"${model}" is a Gemini model; add provider: 'agy' or pick a Claude model`);
   },
 
   preflight() {
@@ -69,7 +42,7 @@ export const claude = {
   },
 
   async invocation({ prompt, cwd, model, effort, sandbox, tools, schema, resume, label, isolated, protect = [] }) {
-    const env = without(process.env, [...PARENT_SESSION_VARS, ...CREDENTIAL_VARS.codex, ...(apiBilling() ? [] : PAID_API_VARS)]);
+    const env = without(process.env, [...PARENT_SESSION_VARS, ...othersCredentials('claude'), ...(apiBilling() ? [] : PAID_API_VARS)]);
     const notes = [];
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none'];
 
@@ -89,16 +62,15 @@ export const claude = {
           throw new ProviderError('setup', "inside a Codex sandbox a Claude agent's shell could still write to the main project, so worktree isolation would not hold; run crossflow with escalated permissions");
         } else allowed.push('Bash');
       } else {
-        // A writer may change its folder, with two exceptions. The other agents' worktrees
-        // (`protect`), unless it is in one of them itself. And the parts of git's own folder that
-        // name programs: settings and hooks. Git runs those the next time anyone uses the
-        // repository, crossflow and the owner included, and neither of them is in a sandbox. The
-        // shell is held by the OS, the edit tools by a rule.
+        // A writer may change its folder, with two exceptions. What the run says to keep closed
+        // (`protect`: the other agents' worktrees, crossflow's own records), unless the agent's
+        // folder is inside one of them. And git's own folders (see gitFolders). The shell is held
+        // by the OS, the edit tools by a rule.
         const real = fs.realpathSync(cwd);
-        const closed = [
+        const closed = [...new Set([
           ...protect.map(realOf).filter((dir) => !`${real}/`.startsWith(`${dir}/`)),
-          ...(sandbox === 'read-only' ? [] : await gitPrograms(real)),
-        ];
+          ...(sandbox === 'read-only' ? [] : (await gitFolders(real)).closed),
+        ])];
         const denyWrite = sandbox === 'read-only' ? [`/${real}`] : closed.map((p) => `/${p}`);
         args.push('--settings', JSON.stringify({
           sandbox: {

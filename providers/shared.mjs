@@ -1,4 +1,4 @@
-// providers/shared.mjs: what both adapters use.
+// providers/shared.mjs: what every adapter uses.
 //
 // A provider is everything that is specific to one agent CLI. The engine (spawn.mjs, lib.mjs)
 // never mentions a CLI by name; it calls these members. `req.isolated` tells invocation() that the
@@ -15,7 +15,15 @@
 //   parser(emit, stop)   { event(ev), summary() } over the CLI's JSON event stream
 //   describe(ev)         one readable line for `crossflow logs`, or null to skip the event
 //   openArgs(sessionId)  argv that reopens a finished agent as a normal interactive chat
-import { capture } from '../spawn.mjs';
+//
+// Optional, for a CLI that differs from the other two:
+//   pick(model, effort)  the { model, effort } an agent really runs with, when efforts depend on the model
+//   classify(result)     why a failed attempt must not be retried, or null
+//   structured(text, schema)  the object in an answer that was asked for with a schema; throws if none
+//   invocation may also return `command`: a program to run instead of the CLI, with the CLI in args
+import fs from 'node:fs';
+import path from 'node:path';
+import { capture, runGit } from '../spawn.mjs';
 
 // 'read-only'           may read and run commands; the OS blocks writes to the project
 // 'workspace-write'     may also write inside its working folder
@@ -64,11 +72,16 @@ export async function commandWorks(command) {
 export const CREDENTIAL_VARS = {
   claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'],
   codex: ['CODEX_API_KEY', 'OPENAI_API_KEY'],
+  agy: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS'],
 };
+export const othersCredentials = (name) => Object.entries(CREDENTIAL_VARS).flatMap(([owner, vars]) => (owner === name ? [] : vars));
 
 export function without(env, names) {
   const copy = { ...env };
   for (const name of names) delete copy[name];
+  // An Antigravity session gives every command it runs a set of ANTIGRAVITY_* variables, one of
+  // them a token for the session's own local server. No agent started from there gets any of them.
+  for (const name of Object.keys(copy)) if (name.startsWith('ANTIGRAVITY_')) delete copy[name];
   return copy;
 }
 
@@ -95,3 +108,36 @@ export function refuseWithoutNetwork(title, env = process.env) {
 }
 
 export const oneLine = (text, max = 160) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+// The real path of something that may not exist yet: its deepest existing parent decides.
+// Sandboxes match real paths (/tmp is /private/tmp).
+export function realOf(p) {
+  const abs = path.resolve(p);
+  try {
+    return fs.realpathSync.native(abs);
+  } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(realOf(parent), path.basename(abs));
+  }
+}
+
+// Git's own folders for the checkout an agent works in: `closed` is all of them, `gitDir` the one
+// that holds this checkout's index. A writer gets none of them: settings, hooks and the files that
+// say where those are (`commondir`, a worktree's `.git` pointer) all name things git will run for
+// the next person who uses the repository, and that person is not in a sandbox. Codex keeps `.git`
+// read-only by itself. `git status` and `git diff` still work; staging and committing do not, and
+// agents are told to leave those to the caller.
+export async function gitFolders(cwd) {
+  try {
+    const [gitDir, common] = (await runGit(['-C', cwd, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'])).split('\n');
+    const top = await runGit(['-C', cwd, 'rev-parse', '--show-toplevel']);
+    return { gitDir: realOf(gitDir), closed: [...new Set([gitDir, common, path.join(top, '.git')].map(realOf))] };
+  } catch (err) {
+    // Not a repository: then none may appear here either. But a `.git` that git itself cannot
+    // read is not "no repository", and guessing would leave it open.
+    for (let dir = realOf(cwd); ; dir = path.dirname(dir)) {
+      if (fs.existsSync(path.join(dir, '.git'))) throw new ProviderError('setup', `could not read the git folder of ${cwd} to close it to this agent (${oneLine(err.message, 100)})`);
+      if (dir === path.dirname(dir)) return { gitDir: null, closed: [path.join(realOf(cwd), '.git')] };
+    }
+  }
+}

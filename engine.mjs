@@ -7,7 +7,7 @@ import { Journal, Semaphore, attemptBudget, billable, sha256, stableStringify, v
 import { PROVIDERS, resolveOptions } from './providers/index.mjs';
 import { PROVIDER_DOWN, ProviderError, classifyFailure } from './providers/shared.mjs';
 import { addWorktree, hasUncommittedChanges, killAll, removeWorktreeIfClean, runOnce } from './spawn.mjs';
-import { privateFolder } from './state.mjs';
+import { STATE_DIR, privateFolder } from './state.mjs';
 
 export const DEFAULTS = {
   provider: 'codex',
@@ -35,10 +35,10 @@ export function evaluateAttempt(r, { provider, schema, timeoutMs, outFile }) {
   const fail = (error, fatalReason = null, transient = false) => ({ ok: false, error, fatalReason, transient });
   if (r.stopReason) return fail(r.errorText, r.stopReason);
   if (r.timedOut) return fail(`timed out after ${Math.round(timeoutMs / 1000)}s`);
-  if (r.settledBy === 'spawn-error') return fail(r.errorText, r.errorCode === 'ENOENT' ? 'missing-binary' : null, true);
+  if (r.settledBy === 'spawn-error') return fail(r.errorText, r.errorCode === 'ENOENT' || r.errorCode === 'EACCES' ? 'missing-binary' : null, true);
   if (r.exitCode !== 0 || r.isError) {
     const error = r.errorText ?? `${provider.name} exited ${r.exitCode}`;
-    return fail(error, classifyFailure(error), true);
+    return fail(error, provider.classify ? provider.classify(r) : classifyFailure(error), true);
   }
   if (!r.finished) return fail(`${provider.name} ended before finishing its turn`, null, true);
   let text = null;
@@ -48,7 +48,7 @@ export function evaluateAttempt(r, { provider, schema, timeoutMs, outFile }) {
   if (!schema) return { ok: true, result: text };
   let result;
   try {
-    result = JSON.parse(text);
+    result = provider.structured ? provider.structured(text, schema) : JSON.parse(text);
   } catch {
     return fail('final message was not valid JSON despite the schema');
   }
@@ -278,6 +278,11 @@ export function createRunContext({
       }
       const { cwd } = facts;
       if (!fs.existsSync(cwd)) throw new Error(`working folder does not exist: ${cwd}`);
+      // Records are only safe from a writer while they are outside its folder. Not every CLI can
+      // be told to keep one folder closed, so a writer whose folder holds them does not start.
+      if (choice.sandbox !== 'read-only' && fs.existsSync(STATE_DIR) && `${fs.realpathSync(STATE_DIR)}/`.startsWith(`${fs.realpathSync(cwd)}/`)) {
+        throw new Error(`crossflow keeps its records in ${STATE_DIR}, which is inside this agent's folder; a write-enabled agent cannot be given that. Point the agent at a narrower folder, or set CROSSFLOW_STATE_DIR elsewhere`);
+      }
       // True for a follow-up into a kept worktree as well, where no new worktree is made. By its
       // real path, so a link to it under another name counts too.
       const isolated = Boolean(worktree) || inKeptWorktree(fs.realpathSync(cwd));

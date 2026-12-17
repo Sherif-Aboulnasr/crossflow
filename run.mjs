@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunContext, loadResumeCache, summarize } from './engine.mjs';
-import { Journal, sha256 } from './lib.mjs';
+import { Journal, sha256, writeFileSafely } from './lib.mjs';
 import { PROVIDERS, SESSION_ID, getProvider, resolveOptions } from './providers/index.mjs';
 import { PARENT_SESSION_VARS, without } from './providers/shared.mjs';
 import { fmtDur, fmtTokens, renderState, shortModel, stateAsJson, watchRun } from './render.mjs';
@@ -14,7 +14,7 @@ import {
   RUNS, SOLO_PREFIX, UsageError, allRuns, checkNewRunId, checkRunId, describeRun, findRun, hideFromGit, isRun, loadState, lockHolder, lockRun, removeRun, runDirOf, worktreesOf,
 } from './runs.mjs';
 import { killAll } from './spawn.mjs';
-import { StatusBeacon, isAlive, sweepStaleBeacons } from './state.mjs';
+import { STATE_DIR, StatusBeacon, isAlive, sweepStaleBeacons } from './state.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const EXIT = { done: 0, failed: 1, crashed: 1, aborted: 1, usage: 2, running: 3, someFailed: 4 };
@@ -186,7 +186,7 @@ async function execute({ target, runId, name, kind = 'run', resuming = false, st
     resumeCache = resuming ? loadResumeCache(runDir) : undefined;
     journal = new Journal(journalFile, (ev) => beacon?.observe(ev));
     try {
-      context = createRunContext({ runDir, target, journal, resumeCache, worktreeRoot, protect: [path.join(target, RUNS)], ...contextOptions });
+      context = createRunContext({ runDir, target, journal, resumeCache, worktreeRoot, protect: [path.join(target, RUNS), STATE_DIR], ...contextOptions });
     } catch (err) {
       fail(err.message);
     }
@@ -224,8 +224,7 @@ async function execute({ target, runId, name, kind = 'run', resuming = false, st
       text = JSON.stringify({ ...record, status, error, result: null }, null, 2);
     }
     // The file first, whole, and only then the ending: whoever waits for the ending reads the file.
-    fs.writeFileSync(`${resultFile}.tmp`, text);
-    fs.renameSync(`${resultFile}.tmp`, resultFile);
+    writeFileSafely(resultFile, text);
     final = { runDir, file: resultFile, status, error, totals, result };
     journal.append({ type: 'run_end', status, error: error ? String(error).slice(0, 500) : undefined });
     return final;
@@ -392,7 +391,7 @@ function loadFleet(file, flagProvider) {
     const { prompt: inline, promptFile, schemaFile, ...opts } = entry ?? {};
     const label = opts.label ?? `agent ${i + 1}`;
     const provider = opts.provider ?? flagProvider ?? spec.provider;
-    if (!provider) fail(`"${label}" names no provider; add "provider": "claude" or "codex"`);
+    if (!provider) fail(`"${label}" names no provider; add "provider": one of ${Object.keys(PROVIDERS).join(', ')}`);
     if (Boolean(inline) === Boolean(promptFile)) fail(`"${label}" needs either "prompt" or "promptFile"`);
     if (promptFile && !fs.existsSync(here(promptFile))) fail(`"${label}": no prompt file at ${here(promptFile)}`);
     const prompt = promptFile ? fs.readFileSync(here(promptFile), 'utf8') : inline;
@@ -599,10 +598,10 @@ function cleanCommand({ flags }) {
 
 // --- dispatch ----------------------------------------------------------------
 
-const USAGE = `crossflow: run Claude and Codex agents side by side, from either one
+const USAGE = `crossflow: run Claude, Codex and Gemini (Antigravity) agents side by side, from any of them
 
 Start
-  crossflow solo  --provider claude|codex --prompt TEXT | --prompt-file FILE    one agent, JSON on stdout
+  crossflow solo  --provider claude|codex|agy --prompt TEXT | --prompt-file FILE   one agent, JSON on stdout
   crossflow fleet FILE.json                                                     several agents at once
   crossflow run   SCRIPT.mjs [--args-json JSON]                                 a scripted, multi-step run
 Follow
@@ -635,7 +634,7 @@ async function main() {
     case 'solo':
       // This tool was codex-flow until 2026-12; a call through that old path still means Codex.
       if (process.argv[1].includes('/codex-flow/')) flags.provider ??= 'codex';
-      if (!flags.provider) fail('solo needs --provider claude or --provider codex');
+      if (!flags.provider) fail(`solo needs --provider (${Object.keys(PROVIDERS).join(', ')})`);
       return oneAgent({ flags, target: resolveTarget(flags), provider: flags.provider });
     case 'send': return sendCommand(parsed);
     case 'open': return openCommand(parsed);

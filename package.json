@@ -1,7 +1,7 @@
 {
   "name": "crossflow",
   "version": "1.0.0",
-  "description": "Run Claude Code and Codex CLI agents side by side, from either one",
+  "description": "Run Claude Code, Codex and Gemini (Antigravity) agents side by side, from any of the three",
   "type": "module",
   "private": true,
   "bin": { "crossflow": "./run.mjs" },

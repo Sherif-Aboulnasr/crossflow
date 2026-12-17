@@ -1,11 +1,11 @@
 ---
 name: crossflow
-description: Run Claude and Codex agents side by side from either app. Use from Codex when the user asks for Claude agents, a Claude opinion or a Claude review; use from Claude Code when the user says "use codex", "codex-flow", "cross-check with codex", wants a second opinion from another company's model, or wants to save Claude quota; use from either for one job that mixes both. Not for work that needs this chat's connected accounts or history, or for jobs so small that a 10 to 20 second start dominates.
+description: Run Claude, Codex and Gemini (Antigravity agy) agents side by side from any of the three apps. Use from Codex or Antigravity when the user asks for Claude agents, a Claude opinion or a Claude review; use from Claude Code when the user says "use codex", "codex-flow", "cross-check with codex", "cross-check with gemini", wants a second opinion from another company's model, or wants to save Claude quota; use from any of them for one job that mixes providers. Not for work that needs this chat's connected accounts or history, or for jobs so small that a 10 to 20 second start dominates.
 ---
 
 # crossflow
 
-`crossflow` starts agents of the *other* app (or both) and brings their answers back here. Each agent is a separate headless Claude Code or Codex process on this computer, using that app's own login and plan. `crossflow help` lists every command; the README in `tools/crossflow/` is the full reference.
+`crossflow` starts agents of the *other* apps (or a mix) and brings their answers back here. Each agent is a separate headless Claude Code, Codex or Antigravity (`agy`, which runs Gemini) process on this computer, using that app's own login and plan. The three providers are `claude`, `codex` and `agy`. `crossflow help` lists every command; the README in `tools/crossflow/` is the full reference.
 
 For agents of your own kind, use your own built-in subagents. They are cheaper to start and already visible.
 
@@ -13,9 +13,10 @@ For agents of your own kind, use your own built-in subagents. They are cheaper t
 
 - **Brief each agent fully.** It sees the project files and the project's instruction files, and nothing from this chat. Put brief and fleet files in a temporary folder, never in the repo.
 - **Pick the limit.** `read-only` for reviews and research, `workspace-write` for edits. Two agents that edit at the same time each need `"isolation": "worktree"`.
-- **Name the model and effort.** Claude: `haiku`, `sonnet`, `opus`, `fable` with `low` to `max`. Codex: leave the model out to use the user's default; `low` to relay or look up, `medium` for ordinary work, `high` to verify. Unset Claude agents run on `sonnet` at `medium`.
-- **Keep fleets small.** Up to 8 agents covers most jobs; 30 is the cap. Four Claude agents run at once, the rest wait. They share the user's normal plan limit, and `crossflow status` shows how much is used.
-- Agents never commit, and they cannot start more agents. You own checking and merging their work.
+- **Name the model and effort.** Claude: `haiku`, `sonnet`, `opus`, `fable` with `low` to `max`. Codex: leave the model out to use the user's default; `low` to relay or look up, `medium` for ordinary work, `high` to verify. Unset Claude agents run on `sonnet` at `medium`. Gemini (`agy`): `gemini-4-neon` (the default, at `high`) for most work with `low` to `xhigh`, `gemini-4-carbon` for cheap lookups with `low` to `high`; `agy models` lists the rest. An effort the model does not take is refused before anything starts.
+- **Keep fleets small.** Up to 8 agents covers most jobs; 30 is the cap. Four Claude agents and four Gemini agents run at once, the rest wait. They share the user's normal plan limit, and `crossflow status` shows how much is used.
+- **Gemini agents have three limits of their own.** They need macOS (their only fence is a macOS sandbox). A lean one does not start while Antigravity has MCP servers or plugins set up: pass `"tools": "all"` only if the user wants those reachable. Their commands keep network access.
+- Agents never commit or stage (git's own folder is closed to them), and they cannot start more agents. You own checking and merging their work.
 
 ## Start them
 
@@ -36,7 +37,8 @@ It prints one JSON report: `status`, `result`, `error`, `sessionId`, `usage`.
   "agents": [
     { "label": "security", "promptFile": "security.md", "model": "opus", "effort": "high" },
     { "label": "tests", "prompt": "List untested branches in src/auth", "schemaFile": "gaps.schema.json" },
-    { "label": "second opinion", "provider": "codex", "effort": "high", "promptFile": "security.md" }
+    { "label": "second opinion", "provider": "codex", "effort": "high", "promptFile": "security.md" },
+    { "label": "third opinion", "provider": "agy", "model": "gemini-4-neon", "effort": "high", "promptFile": "security.md" }
   ]
 }
 ```
@@ -61,6 +63,8 @@ The user sees them in `/subagents`. Wait for all of them, and close them if you 
 
 Claude needs the internet. If crossflow says the sandbox blocks it, rerun the command with escalated permissions; do not change the user's config yourself.
 
+**In Antigravity.** Run `crossflow solo` or `crossflow fleet --detach` as a shell command and wait for it; there is no row view there yet.
+
 **In Claude Code.** Use the bridge, which gives every agent a row in the footer and `/workflows`:
 
 ```
@@ -81,4 +85,4 @@ Each agent there must finish inside about 9 minutes. For longer work run `crossf
 - `crossflow open RUN AGENT --print`: the command that reopens an agent as a normal chat. Give it to the user when they want to talk to that agent.
 - `result.json`: every answer, plus `failures` and `worktrees` to collect. Each command prints its path (`result: …`); it is outside the repo, under `~/.claude/crossflow-state/runs/`.
 
-**Check before you report.** Read the answers, confirm important claims in the code yourself, and say which agents failed. An agent that failed with `quota`, `auth`, `billing` or `environment` needs the user, not a retry. Do not quietly do the failed agent's job yourself and present it as the other model's opinion.
+**Check before you report.** Read the answers, confirm important claims in the code yourself, and say which agents failed. An agent that failed with `quota`, `auth`, `billing`, `setup` or `environment` needs the user, not a retry. Do not quietly do the failed agent's job yourself and present it as the other model's opinion.

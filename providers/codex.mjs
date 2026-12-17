@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { capture } from '../spawn.mjs';
 import {
-  CREDENTIAL_VARS, PARENT_SESSION_VARS, ProviderError, commandWorks, insideCodexSandbox, oneLine, refuseWithoutNetwork, without,
+  CREDENTIAL_VARS, PARENT_SESSION_VARS, ProviderError, commandWorks, insideCodexSandbox, oneLine, othersCredentials, refuseWithoutNetwork, without,
 } from './shared.mjs';
 
 // A plain `codex exec` inherits the owner's whole setup: on a machine with connected apps that was
@@ -50,6 +50,7 @@ export const codex = {
     if (/^(claude|haiku|sonnet|opus|fable)\b/i.test(model ?? '')) {
       throw new Error(`"${model}" is a Claude model; add provider: 'claude' or pick an OpenAI model`);
     }
+    if (/^gemini/i.test(model ?? '')) throw new Error(`"${model}" is a Gemini model; add provider: 'agy' or pick an OpenAI model`);
   },
 
   preflight({ sandbox }) {
@@ -62,7 +63,7 @@ export const codex = {
 
   async invocation({ bin, prompt, cwd, model, effort, sandbox, tools, schemaFile, outFile, resume }) {
     const onPlan = process.env.CROSSFLOW_CODEX_BILLING !== 'api';
-    const env = without(process.env, [...PARENT_SESSION_VARS, ...CREDENTIAL_VARS.claude, ...(onPlan ? CREDENTIAL_VARS.codex : [])]);
+    const env = without(process.env, [...PARENT_SESSION_VARS, ...othersCredentials('codex'), ...(onPlan ? CREDENTIAL_VARS.codex : [])]);
     // Its own little programs get a PATH with node on it, like the agent itself will.
     const helper = { cwd, env: { ...env, PATH: `${env.PATH ?? ''}:${path.dirname(process.execPath)}` } };
     if (onPlan) await refuseApiLogin(bin, helper);

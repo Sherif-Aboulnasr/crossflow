@@ -127,7 +127,8 @@ export function runOnce({ provider, bin, invocation, cwd, eventsFile, stderrFile
       });
       return;
     }
-    const child = spawn(bin, invocation.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    // A provider may wrap its CLI in another program (a sandbox) by naming that as the command.
+    const child = spawn(invocation.command ?? bin, invocation.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     if (child.pid) liveGroups.add(child.pid);
     eventsOut.on('error', () => {}); // a full disk must not lose the agent's answer
     stderrOut.on('error', () => {});
@@ -207,6 +208,7 @@ export function runOnce({ provider, bin, invocation, cwd, eventsFile, stderrFile
         stopReason,
         errorCode,
         groupGone,
+        stderrTail,
         errorText: stopText ?? s.errorText ?? processError ?? (exitCode === 0 ? null : lastStderr),
       });
     };
