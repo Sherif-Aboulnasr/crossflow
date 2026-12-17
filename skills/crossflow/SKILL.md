@@ -63,7 +63,18 @@ The user sees them in `/subagents`. Wait for all of them, and close them if you 
 
 Claude needs the internet. If crossflow says the sandbox blocks it, rerun the command with escalated permissions; do not change the user's config yourself.
 
-**In Antigravity.** Run `crossflow solo` or `crossflow fleet --detach` as a shell command and wait for it; there is no row view there yet.
+**In Antigravity.** Use the bridge, which gives every agent its own card and a row in `/tasks`. Call the `run_workflow` tool, not a shell command:
+
+```
+run_workflow(
+  ScriptPath="<install folder>/workflows/crossflow_fleet.py",   # absolute; the last line of `crossflow help` names the folder
+  Description="crossflow: what the agents are for",
+  Args={"target": "/abs/repo", "agents": [
+    {"label": "review", "provider": "claude", "promptFile": "/abs/brief.md", "model": "sonnet", "effort": "medium", "sandbox": "read-only"}
+  ]})
+```
+
+Each entry takes the same fields as a fleet file, with absolute paths; `prompt` works in place of `promptFile`. It runs in the background and you are told when it ends; its output holds every agent's full report. Tell the user they can watch the agents in `/tasks`. Only when `run_workflow` is missing, run `crossflow fleet --detach` as a shell command instead.
 
 **In Claude Code.** Use the bridge, which gives every agent a row in the footer and `/workflows`:
 

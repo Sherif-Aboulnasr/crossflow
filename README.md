@@ -151,15 +151,16 @@ A run keeps its records outside your project, in `~/.claude/crossflow-state/runs
 
 **Resuming.** `--resume RUN` replays finished agents for free and runs the rest. Agents are matched by their prompt and options, not their order. So if you add a new step that changes files, an unchanged later agent that reads those files still replays its old answer; start a fresh run in that case.
 
-## Seeing agents inside Claude Code and Codex
+## Seeing agents inside Claude Code, Codex and Antigravity
 
 - **Claude Code rows:** `workflows/crossflow-fleet.workflow.mjs` gives every agent its own row in the footer and `/workflows`.
+- **Antigravity rows:** `workflows/crossflow_fleet.py`, run with Antigravity's `run_workflow` tool, gives every agent a card. The terminal app shows a live count under the prompt and one row per agent in `/tasks`, where `k` stops the run and its agents.
 - **Codex rows:** the skill has Codex start one small helper per agent, so each shows in `/subagents`.
 - **Status lines:** live runs are published as small JSON files in `~/.claude/crossflow-state/` (change it with `CROSSFLOW_STATE_DIR`), with the chat that started them, counts and providers. A status line can show them; check that `pid` is alive before believing a file that has no `endedAt`.
 
 ## Running it from inside Antigravity
 
-A Gemini chat can start Claude and Codex agents the same way: it runs `crossflow` as a shell command. Antigravity gives its commands a set of `ANTIGRAVITY_*` variables that belong to that chat, and crossflow removes them from every agent it starts.
+A Gemini chat can start Claude and Codex agents the same way: it runs `crossflow` as a shell command, or the workflow above for a row per agent. Antigravity gives its commands a set of `ANTIGRAVITY_*` variables that belong to that chat, and crossflow removes them from every agent it starts.
 
 ## Running it from inside Codex's sandbox
 
