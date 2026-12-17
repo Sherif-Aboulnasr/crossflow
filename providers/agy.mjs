@@ -63,11 +63,16 @@ const HANDOFF = ['/bin/launchctl', '/usr/bin/open', '/usr/bin/osascript'];
 //   3. deny `protect` (the other agents' worktrees); a writer whose own folder is one of them gets
 //      it back;
 //   4. read-only: deny the working folder wherever it is (it may itself be under a temp folder);
-//   5. deny all of ~/.gemini, then re-allow agy's state;
-//   6. writer: deny every .git path in the working folder and git's own folders for this checkout
-//      wherever they are (see gitFolders in shared.mjs), then re-allow the index, so `git status`
-//      and `git diff` still work;
-//   7. deny Apple Events, the LaunchServices lookup and the hand-off programs.
+//   5. deny every path with a `.git` part, anywhere and in any letter case: an agent can then
+//      neither change a repository nor prepare one in a temp folder and move it in;
+//   6. deny all of ~/.gemini, then re-allow agy's state;
+//   7. writer: deny git's own folders for this checkout wherever they are and whatever they are
+//      called (see gitFolders in shared.mjs), then re-allow the index, so `git status` and
+//      `git diff` still work;
+//   8. deny moving or removing any folder the rules above name, or a folder above one;
+//   9. deny Apple Events, launchd jobs, the LaunchServices lookup and the hand-off programs.
+// The profile starts from "allow", so it is a fence for an agent that means well, not a cage for
+// code that is trying to get out: it does not limit the network or other system services.
 export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClosed = [], home = os.homedir() }) {
   const realCwd = realpathLoose(cwd);
   const uniq = (list) => [...new Set(list.filter(Boolean).map(realpathLoose))];
@@ -77,7 +82,9 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
     `(regex #"^${asRegex(agyDir)}/${STATE_FILES}$")`,
     `(literal ${quote(path.join(agyDir, SHIM))})`,
   ];
-  const scratch = uniq([path.join(home, 'Library', 'Caches'), '/private/tmp', '/private/var/folders']);
+  // Not ~/Library/Caches: other programs run what they find in their caches. Tools that want a
+  // cache are pointed at a temp folder instead (see cacheEnv).
+  const scratch = uniq(['/private/tmp', '/private/var/folders']);
   const writer = mode === 'workspace-write';
   const closed = uniq(protect);
   const lines = [
@@ -100,21 +107,44 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
     const inner = scratch.filter((p) => isInside(p, realCwd));
     if (inner.length) lines.push(`(allow file-write* ${inner.map(sub).join(' ')})`);
   }
-  lines.push(`(deny file-write* ${sub(realpathLoose(path.join(home, '.gemini')))})`, `(allow file-write* ${state.join(' ')})`);
-  if (writer) {
-    lines.push(`(deny file-write* (regex #"^${asRegex(realCwd)}/(.*/)?\\.git(/.*)?$"))`);
-    if (gitClosed.length) lines.push(`(deny file-write* ${uniq(gitClosed).map(sub).join(' ')})`);
-    if (gitDir) {
-      const index = path.join(realpathLoose(gitDir), 'index');
-      lines.push(`(allow file-write* (literal ${quote(index)}) (literal ${quote(`${index}.lock`)}))`);
+  lines.push(
+    `(deny file-write* (regex #"/\\.[gG][iI][tT](/.*)?$"))`,
+    `(deny file-write* ${sub(realpathLoose(path.join(home, '.gemini')))})`,
+    `(allow file-write* ${state.join(' ')})`,
+  );
+  const gitOwn = writer ? uniq(gitClosed) : [];
+  if (gitOwn.length) lines.push(`(deny file-write* ${gitOwn.map(sub).join(' ')})`);
+  if (writer && gitDir) {
+    const index = path.join(realpathLoose(gitDir), 'index');
+    lines.push(`(allow file-write* (literal ${quote(index)}) (literal ${quote(`${index}.lock`)}))`);
+  }
+  // The rules above name folders by path, and a folder that is moved takes its contents out from
+  // under them. So nothing they name, and nothing above it, may be moved or removed.
+  const pinned = new Set();
+  for (const start of [realCwd, ...closed, ...gitOwn]) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      pinned.add(dir);
+      if (dir === path.dirname(dir)) break;
     }
   }
+  pinned.delete('/');
+  lines.push(`(deny file-write-unlink ${[...pinned].map((p) => `(literal ${quote(p)})`).join(' ')})`);
   lines.push(
     '(deny appleevent-send)',
+    '(deny job-creation)', // launchd jobs; macOS also kills a copy of launchctl run from another path
     '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))',
     `(deny process-exec ${HANDOFF.map((b) => `(literal ${quote(b)})`).join(' ')})`,
   );
   return `${lines.join('\n')}\n`;
+}
+
+// Where the tools an agent runs may keep their caches: one temp folder shared by sandboxed agents,
+// in place of the user's own cache folders, which the profile keeps closed. A variable the user
+// has set stays as it is.
+function cacheEnv(env) {
+  const root = path.join(realpathLoose(os.tmpdir()), 'crossflow-agent-cache');
+  const folders = { XDG_CACHE_HOME: 'xdg', GOCACHE: 'go-build', PIP_CACHE_DIR: 'pip', npm_config_cache: 'npm' };
+  return Object.fromEntries(Object.entries(folders).filter(([name]) => !env[name]).map(([name, dir]) => [name, path.join(root, dir)]));
 }
 
 // --- answers --------------------------------------------------------------------
@@ -276,7 +306,7 @@ export const agy = {
     const profile = path.join(privateDir, 'sandbox.sb');
     fs.writeFileSync(profile, sandboxProfile({ mode: sandbox, cwd, protect, gitDir: git.gitDir, gitClosed: git.closed }));
     // sandbox-exec replaces itself with agy, so the process crossflow tracks and ends is agy.
-    return { command: SANDBOX_EXEC(), args: ['-f', profile, bin, ...args], env, stdin: prompt, notes: [] };
+    return { command: SANDBOX_EXEC(), args: ['-f', profile, bin, ...args], env: { ...env, ...cacheEnv(env) }, stdin: prompt, notes: [] };
   },
 
   parser(emit) {

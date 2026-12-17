@@ -548,7 +548,9 @@ describe('antigravity (agy)', () => {
     assert.equal(lastRule(writer, path.join(cwd, 'a.txt')), true);
     assert.equal(lastRule(writer, path.join(cwd, '.crossflow/r1/wt/a02/x')), false, "another agent's worktree");
     assert.equal(lastRule(writer, path.join(cwd, '.git/index')), true, 'git status may refresh the index');
-    assert.match(writer, new RegExp(`\\(deny file-write\\* \\(regex #"\\^${cwd.replace(/[.\\/]/g, '\\$&').replace(/\\\//g, '/')}/\\(\\.\\*/\\)\\?\\\\\\.git\\(/\\.\\*\\)\\?\\$"\\)\\)`), 'every .git path in the folder');
+    for (const profile of [reader, writer]) assert.ok(profile.includes(String.raw`(deny file-write* (regex #"/\.[gG][iI][tT](/.*)?$"))`), 'every .git path, anywhere, in any letter case');
+    assert.match(writer, new RegExp(`\\(deny file-write-unlink .*\\(literal "${cwd}"\\)`), 'the folder itself cannot be moved out from under the rules');
+    assert.equal(lastRule(writer, path.join(home, 'Library/Caches/pip/x')), false, "not the user's cache folders");
     for (const profile of [reader, writer]) {
       assert.equal(lastRule(profile, path.join(home, '.gemini/antigravity-cli/settings.json')), false);
       assert.equal(lastRule(profile, path.join(home, '.gemini/antigravity-cli/conversations/c1')), true);
@@ -577,6 +579,12 @@ describe('antigravity (agy)', () => {
     assert.equal(run('/usr/bin/true').status, 0, run('/usr/bin/true').stderr);
     assert.equal(run('/bin/sh', '-c', 'echo x > ok.txt').status, 0);
     assert.notEqual(run('/bin/sh', '-c', 'echo x >> .git/config').status, 0);
+    // The ways round a rule that names a path: another spelling, a repository made elsewhere, moving the folder.
+    const elsewhere = folder('e');
+    assert.notEqual(run('/bin/sh', '-c', 'mkdir sub && mkdir sub/.GIT').status, 0);
+    assert.notEqual(run('/bin/sh', '-c', `mkdir -p '${elsewhere}/prep/.git'`).status, 0);
+    assert.notEqual(run('/bin/sh', '-c', `mv '${cwd}' '${elsewhere}/moved'`).status, 0);
+    assert.ok(fs.existsSync(path.join(cwd, 'ok.txt')), 'the folder is still where it was');
     // Outside the agent's folder and outside the temp folders: this folder of tests.
     const outside = path.join(HERE, '.sandbox-probe');
     assert.notEqual(run('/bin/sh', '-c', `echo x > '${outside}'`).status, 0);

@@ -265,6 +265,12 @@ export function removeRun(run) {
         break;
       }
     }
+    // And the project's folder of records, once its last run is gone.
+    try {
+      fs.rmdirSync(path.dirname(run.dir));
+    } catch {
+      /* other runs are still in it */
+    }
   }
   return !changed;
 }
