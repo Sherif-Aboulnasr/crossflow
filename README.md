@@ -23,7 +23,7 @@ git clone <this repo> crossflow
 ln -s "$PWD/crossflow/run.mjs" ~/.local/bin/crossflow        # any folder on your PATH
 ln -s "$PWD/crossflow/skills/crossflow" ~/.claude/skills/crossflow    # teaches Claude Code to use it
 ln -s "$PWD/crossflow/skills/crossflow" ~/.agents/skills/crossflow    # teaches Codex to use it
-# Antigravity reads the skills folder of the workspace it is started in: <workspace>/.agents/skills/crossflow
+ln -s "$PWD/crossflow/skills/crossflow" ~/.gemini/antigravity-cli/skills/crossflow    # teaches Antigravity's CLI to use it
 ```
 
 ## Three ways to start agents
