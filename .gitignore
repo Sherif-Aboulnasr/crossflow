@@ -1,0 +1,6 @@
+.crossflow/
+.codex-flow/
+node_modules/
+.DS_Store
+# Private working notes, never published
+x-*

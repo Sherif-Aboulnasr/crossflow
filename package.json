@@ -1,0 +1,10 @@
+{
+  "name": "crossflow",
+  "version": "1.0.0",
+  "description": "Run Claude Code and Codex CLI agents side by side, from either one",
+  "type": "module",
+  "private": true,
+  "bin": { "crossflow": "./run.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test tests/crossflow.test.mjs" }
+}
