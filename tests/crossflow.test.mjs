@@ -574,7 +574,12 @@ describe('antigravity (agy)', () => {
   test('the real sandbox-exec accepts the profile', { skip: (process.platform !== 'darwin' || process.env.CODEX_SANDBOX) && 'needs macOS, outside another sandbox' }, () => {
     const cwd = gitRepo();
     const file = path.join(folder('p'), 'p.sb');
-    fs.writeFileSync(file, sandboxProfile({ mode: 'workspace-write', cwd, protect: [path.join(cwd, '.crossflow')], gitDir: path.join(cwd, '.git') }));
+    // A pretend home, so that nothing here can touch the real ~/.gemini.
+    const home = folder('home');
+    const brain = path.join(home, '.gemini/antigravity-cli/brain');
+    const mine = path.join(folder('priv'), 'cache');
+    for (const dir of [brain, mine]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, sandboxProfile({ mode: 'workspace-write', cwd, home, protect: [path.join(cwd, '.crossflow'), path.dirname(mine)], gitDir: path.join(cwd, '.git'), cacheDir: mine }));
     const run = (...command) => spawnSync('/usr/bin/sandbox-exec', ['-f', file, ...command], { encoding: 'utf8', cwd });
     assert.equal(run('/usr/bin/true').status, 0, run('/usr/bin/true').stderr);
     assert.equal(run('/bin/sh', '-c', 'echo x > ok.txt').status, 0);
@@ -585,6 +590,12 @@ describe('antigravity (agy)', () => {
     assert.notEqual(run('/bin/sh', '-c', `mkdir -p '${elsewhere}/prep/.git'`).status, 0);
     assert.notEqual(run('/bin/sh', '-c', `mv '${cwd}' '${elsewhere}/moved'`).status, 0);
     assert.ok(fs.existsSync(path.join(cwd, 'ok.txt')), 'the folder is still where it was');
+    // agy's own state is writable, but not as a place to build a repository.
+    assert.equal(run('/bin/sh', '-c', `mkdir '${brain}/x'`).status, 0);
+    assert.notEqual(run('/bin/sh', '-c', `mkdir '${brain}/x/.git'`).status, 0);
+    // Its own cache folder is open even though the folder around it is closed.
+    assert.equal(run('/bin/sh', '-c', `echo x > '${mine}/a'`).status, 0);
+    assert.notEqual(run('/bin/sh', '-c', `echo x > '${path.dirname(mine)}/sandbox.sb'`).status, 0);
     // Outside the agent's folder and outside the temp folders: this folder of tests.
     const outside = path.join(HERE, '.sandbox-probe');
     assert.notEqual(run('/bin/sh', '-c', `echo x > '${outside}'`).status, 0);

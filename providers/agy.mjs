@@ -63,9 +63,9 @@ const HANDOFF = ['/bin/launchctl', '/usr/bin/open', '/usr/bin/osascript'];
 //   3. deny `protect` (the other agents' worktrees); a writer whose own folder is one of them gets
 //      it back;
 //   4. read-only: deny the working folder wherever it is (it may itself be under a temp folder);
-//   5. deny every path with a `.git` part, anywhere and in any letter case: an agent can then
-//      neither change a repository nor prepare one in a temp folder and move it in;
-//   6. deny all of ~/.gemini, then re-allow agy's state;
+//   5. allow the agent's own cache folder; deny all of ~/.gemini, then re-allow agy's state;
+//   6. deny every path with a `.git` part, anywhere and in any letter case, agy's state included:
+//      an agent can then neither change a repository nor prepare one somewhere else and move it in;
 //   7. writer: deny git's own folders for this checkout wherever they are and whatever they are
 //      called (see gitFolders in shared.mjs), then re-allow the index, so `git status` and
 //      `git diff` still work;
@@ -73,7 +73,7 @@ const HANDOFF = ['/bin/launchctl', '/usr/bin/open', '/usr/bin/osascript'];
 //   9. deny Apple Events, launchd jobs, the LaunchServices lookup and the hand-off programs.
 // The profile starts from "allow", so it is a fence for an agent that means well, not a cage for
 // code that is trying to get out: it does not limit the network or other system services.
-export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClosed = [], home = os.homedir() }) {
+export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClosed = [], cacheDir = null, home = os.homedir() }) {
   const realCwd = realpathLoose(cwd);
   const uniq = (list) => [...new Set(list.filter(Boolean).map(realpathLoose))];
   const agyDir = realpathLoose(path.join(home, AGY_DIR));
@@ -83,7 +83,7 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
     `(literal ${quote(path.join(agyDir, SHIM))})`,
   ];
   // Not ~/Library/Caches: other programs run what they find in their caches. Tools that want a
-  // cache are pointed at a temp folder instead (see cacheEnv).
+  // cache are pointed at a folder of the agent's own instead (see cacheEnv).
   const scratch = uniq(['/private/tmp', '/private/var/folders']);
   const writer = mode === 'workspace-write';
   const closed = uniq(protect);
@@ -107,10 +107,13 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
     const inner = scratch.filter((p) => isInside(p, realCwd));
     if (inner.length) lines.push(`(allow file-write* ${inner.map(sub).join(' ')})`);
   }
+  // This agent's own cache folder, wherever the rules above left it.
+  if (cacheDir) lines.push(`(allow file-write* ${sub(realpathLoose(cacheDir))})`);
   lines.push(
-    `(deny file-write* (regex #"/\\.[gG][iI][tT](/.*)?$"))`,
     `(deny file-write* ${sub(realpathLoose(path.join(home, '.gemini')))})`,
     `(allow file-write* ${state.join(' ')})`,
+    // After every allow, agy's own state included: a repository built there could be moved in too.
+    `(deny file-write* (regex #"/\\.[gG][iI][tT](/.*)?$"))`,
   );
   const gitOwn = writer ? uniq(gitClosed) : [];
   if (gitOwn.length) lines.push(`(deny file-write* ${gitOwn.map(sub).join(' ')})`);
@@ -138,11 +141,11 @@ export function sandboxProfile({ mode, cwd, protect = [], gitDir = null, gitClos
   return `${lines.join('\n')}\n`;
 }
 
-// Where the tools an agent runs may keep their caches: one temp folder shared by sandboxed agents,
-// in place of the user's own cache folders, which the profile keeps closed. A variable the user
-// has set stays as it is.
-function cacheEnv(env) {
-  const root = path.join(realpathLoose(os.tmpdir()), 'crossflow-agent-cache');
+// Where the tools an agent runs may keep their caches: a folder of this agent's own, gone when it
+// finishes, in place of the user's cache folders, which the profile keeps closed. Never one that
+// agents share: what one agent leaves in a cache, the next one's tools would run. A variable the
+// user has set stays as it is.
+function cacheEnv(env, root) {
   const folders = { XDG_CACHE_HOME: 'xdg', GOCACHE: 'go-build', PIP_CACHE_DIR: 'pip', npm_config_cache: 'npm' };
   return Object.fromEntries(Object.entries(folders).filter(([name]) => !env[name]).map(([name, dir]) => [name, path.join(root, dir)]));
 }
@@ -304,9 +307,13 @@ export const agy = {
     if (!privateDir) throw new ProviderError('setup', 'no private folder for the sandbox profile; refusing to run unsandboxed');
     const git = sandbox === 'workspace-write' ? await gitFolders(cwd) : { gitDir: null, closed: [] };
     const profile = path.join(privateDir, 'sandbox.sb');
-    fs.writeFileSync(profile, sandboxProfile({ mode: sandbox, cwd, protect, gitDir: git.gitDir, gitClosed: git.closed }));
+    const cacheDir = path.join(privateDir, 'cache');
+    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(profile, sandboxProfile({ mode: sandbox, cwd, protect, gitDir: git.gitDir, gitClosed: git.closed, cacheDir }));
     // sandbox-exec replaces itself with agy, so the process crossflow tracks and ends is agy.
-    return { command: SANDBOX_EXEC(), args: ['-f', profile, bin, ...args], env: { ...env, ...cacheEnv(env) }, stdin: prompt, notes: [] };
+    const caches = cacheEnv(env, realpathLoose(cacheDir));
+    for (const dir of Object.values(caches)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return { command: SANDBOX_EXEC(), args: ['-f', profile, bin, ...args], env: { ...env, ...caches }, stdin: prompt, notes: [] };
   },
 
   parser(emit) {
