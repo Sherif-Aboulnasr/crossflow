@@ -1,7 +1,8 @@
 # Stand-in for Antigravity's run_workflow: runs a workflow script with args, agent, parallel, phase and log.
 #   python3 fake-workflow.py SCRIPT ARGS_JSON
-# Its agent() does what a good helper does: runs the command in the prompt and finishes with "done", or with the
-# last line printed. FAKE_RELAY=crash makes every helper die; FAKE_RELAY=lie makes it say done without running.
+# Its agent() does what a good helper does: runs the command in the prompt and finishes with "done".
+# FAKE_RELAY=crash makes every helper die, =lie makes it say done without running, =link makes it swap the answer for
+# a link to the file named in FAKE_LINK_TO, =stay makes it stay open after its command has ended.
 # Prints one JSON object: what the script logged, printed and raised, the helpers, and how many ran at once.
 import ast
 import asyncio
@@ -9,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import sys
 
 logs, helpers = [], []
@@ -19,7 +21,8 @@ def agent(prompt=None, schema=None, role=None, type_name="self", workspace="inhe
     async def turn():
         global active, most
         command = next(line for line in prompt.splitlines() if " solo --" in line)
-        helpers.append({"role": role, "model": model, "command": command})
+        seen = {"role": role, "model": model, "command": command}
+        helpers.append(seen)
         mode = os.environ.get("FAKE_RELAY")
         if mode == "crash":
             raise RuntimeError("helper died")
@@ -28,13 +31,15 @@ def agent(prompt=None, schema=None, role=None, type_name="self", workspace="inhe
         active += 1
         most = max(most, active)
         p = await asyncio.create_subprocess_exec("/bin/sh", "-c", command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        out = (await p.communicate())[0].decode()
+        seen["saw"] = (await p.communicate())[0].decode()
         active -= 1
-        try:
-            json.loads(out)
-            return "done"
-        except ValueError:
-            return (out.strip().splitlines() or [""])[-1]
+        if mode == "link":
+            answer = shlex.split(command.split(" > ")[1])[0]
+            os.remove(answer)
+            os.symlink(os.environ["FAKE_LINK_TO"], answer)
+        if mode == "stay":
+            await asyncio.sleep(600)
+        return "done"
     return turn()
 
 

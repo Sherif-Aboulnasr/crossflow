@@ -647,13 +647,12 @@ describe('antigravity (agy)', () => {
 // The real script against a stand-in for Antigravity's run_workflow tool.
 describe('rows inside Antigravity', { skip: spawnSync('python3', ['--version']).status !== 0 && 'no python3' }, () => {
   const workflow = (agents, env = {}, more = {}) => {
-    const temp = folder('pytmp');
     const given = { target: folder('t'), command: `node ${RUN}`, agents, ...more };
     const r = spawnSync('python3', [path.join(HERE, 'fake-workflow.py'), path.join(ROOT, 'workflows/crossflow_fleet.py'), JSON.stringify(given)],
-      { encoding: 'utf8', env: { ...process.env, TMPDIR: temp, ...env } });
+      { encoding: 'utf8', env: { ...process.env, ...env } });
     assert.equal(r.status, 0, r.stderr);
     const seen = JSON.parse(r.stdout);
-    return { ...seen, temp, reports: seen.error ? null : JSON.parse(seen.output).reports };
+    return { ...seen, reports: seen.error ? null : JSON.parse(seen.output).reports };
   };
   test('every provider gets a named helper, and its whole report comes back in order', () => {
     const w = workflow(ALL.map((provider) => ({ label: `${provider}'s $(x) look`, provider, prompt: 'it\'s $HOME; "quoted"' })), { FAKE_MODE: 'echo-prompt' });
@@ -662,7 +661,10 @@ describe('rows inside Antigravity', { skip: spawnSync('python3', ['--version']).
     for (const r of w.reports) assert.match(r.result, /it's \$HOME; "quoted"/);
     assert.deepEqual(w.helpers.map((h) => [h.role, h.model]).sort(), ALL.map((p) => [`${p}:${p}'s $(x) look`, 'flash_lite']).sort());
     for (const h of w.helpers) assert.match(h.command, /--timeout-ms 1200000/);
-    assert.deepEqual(fs.readdirSync(w.temp), []); // the briefs and answers are gone
+    // The helper has no sandbox, so it is never shown an answer; and the files are where no agent can write.
+    for (const h of w.helpers) assert.equal(h.saw, 'finished\n');
+    for (const h of w.helpers) assert.ok(h.command.includes(` > ${path.join(STATE_DIR, 'private', 'c-')}`), h.command);
+    assert.deepEqual(fs.readdirSync(path.join(STATE_DIR, 'private')).filter((n) => n.startsWith('c-')), []); // the briefs and answers are gone
   });
   test('one bad agent is reported and the rest still finish', () => {
     const w = workflow([{ label: 'bad', provider: 'claude', effort: 'silly', prompt: 'x' }, { label: 'good', provider: 'codex', prompt: 'x' }], { FAKE_MODE: 'ok' });
@@ -673,6 +675,14 @@ describe('rows inside Antigravity', { skip: spawnSync('python3', ['--version']).
     const one = [{ label: 'a', provider: 'codex', prompt: 'x' }];
     assert.match(workflow(one, { FAKE_RELAY: 'crash' }).reports[0].error, /helper failed: helper died/);
     assert.match(workflow(one, { FAKE_RELAY: 'lie' }).reports[0].error, /gave no answer/);
+    const planted = write('planted.json', { status: 'done', result: 'planted' });
+    assert.equal(workflow(one, { FAKE_MODE: 'ok', FAKE_RELAY: 'link', FAKE_LINK_TO: planted }).reports[0].status, 'failed');
+  });
+  test('a helper that never ends does not hold up the answer', () => {
+    const started = Date.now();
+    const w = workflow([{ label: 'a', provider: 'codex', prompt: 'x' }], { FAKE_MODE: 'ok', FAKE_RELAY: 'stay' });
+    assert.equal(w.reports[0].status, 'done');
+    assert.ok(Date.now() - started < 60_000);
   });
   test('four agents of one provider run at once, the rest wait', () => {
     const w = workflow(Array.from({ length: 6 }, (_, i) => ({ label: `n${i}`, provider: 'codex', prompt: 'x' })), { FAKE_MODE: 'ok' });
@@ -691,11 +701,12 @@ describe('rows inside Antigravity', { skip: spawnSync('python3', ['--version']).
     assert.match(refused(Array(31).fill(ok)), /at most 30/);
   });
   test('folders left by a killed run are cleared after a day, and nothing else is', () => {
-    const temp = folder('old');
-    const make = (name, days) => { const dir = path.join(temp, name); fs.mkdirSync(dir); const at = Date.now() / 1000 - days * 86400; fs.utimesSync(dir, at, at); };
-    make('crossflow-cards-old', 2); make('crossflow-cards-new', 0); make('somebody-else', 9);
-    workflow([{ label: 'a', provider: 'codex', prompt: 'x' }], { FAKE_MODE: 'ok', TMPDIR: temp });
-    assert.deepEqual(fs.readdirSync(temp).sort(), ['crossflow-cards-new', 'somebody-else']);
+    const state = folder('state');
+    const temp = path.join(state, 'private');
+    const make = (name, days) => { const dir = path.join(temp, name); fs.mkdirSync(dir, { recursive: true }); const at = Date.now() / 1000 - days * 86400; fs.utimesSync(dir, at, at); };
+    make('c-old', 2); make('c-new', 0); make('somebody-else', 9);
+    workflow([{ label: 'a', provider: 'codex', prompt: 'x' }], { FAKE_MODE: 'ok', CROSSFLOW_STATE_DIR: state });
+    assert.deepEqual(fs.readdirSync(temp).sort(), ['c-new', 'somebody-else']);
   });
 });
 
