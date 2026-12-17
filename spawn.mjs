@@ -109,11 +109,26 @@ export function runOnce({ provider, bin, invocation, cwd, eventsFile, stderrFile
   env.CROSSFLOW_DEPTH = String(Number(process.env.CROSSFLOW_DEPTH || 0) + 1);
 
   return new Promise((resolve) => {
+    // The logs sit in the project, and a second attempt appends to what the first left there. An
+    // agent could have swapped a log for a link, so a link is refused instead of followed.
+    let eventsOut;
+    let stderrOut;
+    try {
+      const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW } = fs.constants;
+      const open = (file) => fs.createWriteStream(null, { fd: fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0o644) });
+      eventsOut = open(eventsFile);
+      stderrOut = open(stderrFile);
+    } catch (err) {
+      eventsOut?.destroy();
+      resolve({
+        ...provider.parser(() => {}, () => {}).summary(),
+        exitCode: -1, timedOut: false, settledBy: 'stopped', stopReason: 'internal', errorCode: err.code ?? null, groupGone: true,
+        errorText: `could not open this agent's log files safely (${err.code ?? err.message})`,
+      });
+      return;
+    }
     const child = spawn(bin, invocation.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     if (child.pid) liveGroups.add(child.pid);
-
-    const eventsOut = fs.createWriteStream(eventsFile, { flags: 'a' });
-    const stderrOut = fs.createWriteStream(stderrFile, { flags: 'a' });
     eventsOut.on('error', () => {}); // a full disk must not lose the agent's answer
     stderrOut.on('error', () => {});
 
@@ -247,36 +262,57 @@ export function runOnce({ provider, bin, invocation, cwd, eventsFile, stderrFile
 
 // --- worktrees ---------------------------------------------------------------
 
-async function git(dir, ...args) {
-  // Time-limited: a repo's own checkout hook can hang.
-  const r = await capture('git', ['-C', dir, ...args], { timeoutMs: 120_000 });
+// crossflow runs git from outside the sandbox, on folders that an agent has written in. Git runs
+// programs that its settings name (a file watcher, hooks), and a worktree's `.git` file says where
+// those settings are. So: no watcher, no hooks, and after a worktree is made its settings are read
+// from the place recorded then, never from what the folder says later.
+const NO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+
+async function git(args, cwd) {
+  // Time-limited: git can hang on a lock or a slow disk.
+  const r = await capture('git', [...NO_PROGRAMS, ...args], { cwd, timeoutMs: 120_000 });
   if (r.code !== 0) throw new Error(r.timedOut ? 'git took too long' : r.stderr.trim().split('\n').pop() || `git exited ${r.code}`);
   return r.stdout.trim();
 }
 
-// Returns the commit the worktree starts from.
+// Returns what removeWorktreeIfClean needs later: the commit the worktree starts from, where git
+// keeps its records for it, and its `.git` pointer file as git wrote it.
 export async function addWorktree(repo, dir) {
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   try {
-    await git(repo, 'worktree', 'add', '--detach', dir);
-    return await git(dir, 'rev-parse', 'HEAD');
+    await git(['-C', repo, 'worktree', 'add', '--detach', dir]);
+    return {
+      base: await git(['-C', dir, 'rev-parse', 'HEAD']),
+      gitDir: await git(['-C', dir, 'rev-parse', '--absolute-git-dir']),
+      pointer: fs.readFileSync(path.join(dir, '.git'), 'utf8'),
+    };
   } catch (err) {
     throw new Error(`could not create a worktree: ${err.message}`);
   }
 }
 
 export async function hasUncommittedChanges(repo) {
-  return (await git(repo, 'status', '--porcelain').catch(() => '')) !== '';
+  return (await git(['-C', repo, 'status', '--porcelain']).catch(() => '')) !== '';
 }
 
-// Removes a worktree only when the agent left nothing in it: no changes (submodules included), no
-// ignored files (an agent's only output can be a git-ignored report) and no commits of its own. No
-// --force: if git itself objects, it stays.
-export async function removeWorktreeIfClean(repo, dir, base) {
+// Removes a worktree only when the agent left nothing in it: no changes, no ignored files (an
+// agent's only output can be a git-ignored report), nothing in a submodule's folder and no commits
+// of its own. No --force: if git itself objects, it stays.
+export async function removeWorktreeIfClean(repo, dir, { base, gitDir, pointer }) {
   try {
-    if (await git(dir, 'status', '--porcelain', '--ignored=matching', '--ignore-submodules=none') !== '') return false;
-    if (await git(dir, 'rev-parse', 'HEAD') !== base) return false;
-    await git(repo, 'worktree', 'remove', dir);
+    const inTree = (...args) => git([`--git-dir=${gitDir}`, `--work-tree=${dir}`, ...args], dir);
+    const link = fs.lstatSync(path.join(dir, '.git'));
+    if (!link.isFile() || fs.readFileSync(path.join(dir, '.git'), 'utf8') !== pointer) return false;
+    if (await inTree('status', '--porcelain', '--ignored=matching', '--ignore-submodules=all') !== '') return false;
+    if (await inTree('rev-parse', 'HEAD') !== base) return false;
+    // Submodule folders start empty in a new worktree. Git is not sent into them (it would use
+    // whatever settings it found there), so anything at all in one counts as work.
+    const entries = (await inTree('ls-files', '--stage', '-z')).split('\0').filter((entry) => entry.startsWith('160000 '));
+    for (const entry of entries) {
+      const folder = path.join(dir, entry.slice(entry.indexOf('\t') + 1));
+      if (fs.existsSync(folder) && fs.readdirSync(folder).length) return false;
+    }
+    await git(['-C', repo, 'worktree', 'remove', dir]);
     return true;
   } catch {
     return false;

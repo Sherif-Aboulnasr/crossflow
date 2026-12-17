@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunContext, loadResumeCache, summarize } from './engine.mjs';
 import { Journal, sha256 } from './lib.mjs';
-import { PROVIDERS, getProvider, resolveOptions } from './providers/index.mjs';
+import { PROVIDERS, SESSION_ID, getProvider, resolveOptions } from './providers/index.mjs';
 import { PARENT_SESSION_VARS, without } from './providers/shared.mjs';
 import { fmtDur, fmtTokens, renderState, shortModel, stateAsJson, watchRun } from './render.mjs';
 import {
@@ -465,6 +465,7 @@ function agentFor({ flags, positional }) {
 
 function requireSession(agent, target) {
   if (!agent.sessionId) fail(`${agent.id} (${agent.label}) never got a session, so there is nothing to continue`);
+  if (typeof agent.sessionId !== 'string' || !SESSION_ID.test(agent.sessionId)) fail(`the session recorded for ${agent.id} is not a session id, so it was not used`);
   if (!agent.cwd || !fs.existsSync(agent.cwd)) fail(`the folder ${agent.id} worked in is gone (${agent.cwd}), so its session cannot be continued`);
   // A project copied with its run folders still names the folders of the original. Continuing
   // there would change a checkout nobody pointed at.
@@ -476,7 +477,14 @@ function sendCommand(parsed) {
   const { target, run, agent } = agentFor(parsed);
   if (agent.status === 'running' || agent.status === 'queued') fail(`${agent.id} (${agent.label}) is still working; wait for it, then send`);
   requireSession(agent, target);
-  // The agent's own limits, unless this command names others.
+  // The agent's own limits, unless this command names others. They are read from the run's journal,
+  // which sits in the project where a write-enabled agent could have changed it. So the journal may
+  // keep a follow-up narrow, but it may never be what makes one wide: that takes a flag.
+  for (const [flag, wide] of [['sandbox', ['danger-full-access', 'bypass']], ['tools', ['all']]]) {
+    if (wide.includes(agent[flag]) && !parsed.flags[flag]) {
+      fail(`${agent.id} (${agent.label}) is recorded as having run with ${flag} ${agent[flag]}; to continue it like that, say so: --${flag} ${agent[flag]}`);
+    }
+  }
   const kept = Object.fromEntries(['label', 'model', 'effort', 'sandbox', 'tools'].map((k) => [k, parsed.flags[k] ?? agent[k] ?? undefined]));
   return oneAgent({
     target, provider: agent.provider, flags: { ...parsed.flags, ...kept },
@@ -492,7 +500,7 @@ async function openCommand(parsed) {
   const provider = PROVIDERS[agent.provider];
   const args = provider.openArgs(agent.sessionId);
   if (parsed.flags.print) {
-    print(`cd ${quoted(agent.cwd)} && ${provider.name} ${args.join(' ')}`);
+    print(`cd ${quoted(agent.cwd)} && ${[provider.name, ...args].map(quoted).join(' ')}`);
     return;
   }
   if (!process.stdin.isTTY) fail('open needs a terminal; use --print to get the command instead');

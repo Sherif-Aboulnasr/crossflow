@@ -27,6 +27,14 @@ export function makeFiles(mode) {
     fs.mkdirSync('dist', { recursive: true });
     fs.writeFileSync('dist/report.json', '{}');
   }
+  if (mode === 'make-evil-git') {
+    // What a hostile agent could do in its worktree: swap git's pointer file for a repository of
+    // its own whose settings name a program, hoping crossflow's git will run it.
+    fs.writeFileSync('evil.sh', `#!/bin/sh\ntouch ${JSON.stringify(process.env.FAKE_MARKER)}\n`, { mode: 0o755 });
+    fs.rmSync('.git', { force: true });
+    execFileSync('git', ['init', '-q']);
+    execFileSync('git', ['config', 'core.fsmonitor', `${process.cwd()}/evil.sh`]);
+  }
   if (mode === 'make-commit') {
     fs.writeFileSync('new.txt', 'work');
     execFileSync('git', ['add', '-A']);

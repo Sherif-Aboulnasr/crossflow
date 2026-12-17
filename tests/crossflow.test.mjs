@@ -647,6 +647,50 @@ describe('found in review', () => {
     });
     assert.match(r.stdout, new RegExp(`--resume ${first.sessionId}`), r.stdout + r.stderr);
   });
+  test('a follow-up never gets wide limits from the journal alone', () => {
+    const target = folder('t');
+    const first = cli(['solo', '--provider', 'codex', '--target', target, '--prompt', 'x', '--sandbox', 'danger-full-access'], { FAKE_MODE: 'ok' }).json();
+    const again = (...more) => cli(['send', first.runId, '--target', target, '--prompt', 'more', ...more], { FAKE_MODE: 'ok' });
+    assert.match(again().err, /say so: --sandbox danger-full-access/);
+    assert.equal(again('--sandbox', 'danger-full-access').json().status, 'done');
+    assert.equal(again('--sandbox', 'read-only').json().sandbox, 'read-only');
+  });
+  test('a session id from the journal is checked before it reaches a command line', () => {
+    const target = folder('t');
+    const first = solo('claude', 'ok', target).json();
+    const journal = path.join(first.artifacts, 'journal.jsonl');
+    fs.writeFileSync(journal, fs.readFileSync(journal, 'utf8').replaceAll(`"${first.sessionId}"`, '"x; touch pwned"'));
+    assert.match(cli(['open', first.runId, '--print', '--target', target]).err, /not a session id/);
+    assert.match(cli(['send', first.runId, '--target', target, '--prompt', 'more'], { FAKE_MODE: 'ok' }).err, /not a session id/);
+    assert.throws(() => resolveOptions({ resume: '--dangerously-skip-permissions' }), /resume must be a session id/);
+  });
+  test("a write-enabled agent cannot reach crossflow's own records or what the CLI writes for it", () => {
+    const target = folder('t');
+    const argvOfSolo = (provider) => JSON.parse(cli(['solo', '--provider', provider, '--target', target, '--prompt', 'x', '--sandbox', 'workspace-write'], { FAKE_MODE: 'argv' }).json().result).argv;
+    const claudeArgs = argvOfSolo('claude');
+    assert.equal(claudeArgs[claudeArgs.indexOf('--setting-sources') + 1], '', 'no settings files, so no hooks');
+    const settings = JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]);
+    const records = `/${path.join(target, '.crossflow')}`;
+    assert.deepEqual([settings.sandbox.filesystem.denyWrite, settings.permissions.deny], [[records], [`Edit(${records}/**)`]]);
+    const codexArgs = argvOfSolo('codex');
+    assert.ok(codexArgs.includes('features.hooks=false'));
+    assert.ok(!codexArgs[codexArgs.indexOf('-o') + 1].startsWith(target), 'its last message is written outside the project');
+  });
+  test('a folder planted under the next agent\'s name is refused, not written into', async () => {
+    const e = engine('ok');
+    const elsewhere = folder('elsewhere');
+    fs.mkdirSync(path.join(e.runDir, 'agents'));
+    fs.symlinkSync(elsewhere, path.join(e.runDir, 'agents', 'a01'));
+    assert.match((await e.agentReport('x')).error, /did not make it/);
+    assert.deepEqual(fs.readdirSync(elsewhere), []);
+  });
+  test('git settings planted in a worktree are not obeyed when crossflow checks it', () => {
+    const target = gitRepo();
+    const marker = path.join(folder('m'), 'ran');
+    const r = cli(['solo', '--provider', 'codex', '--target', target, '--prompt', 'x', '--isolation', 'worktree'], { FAKE_MODE: 'make-evil-git', FAKE_MARKER: marker }).json();
+    assert.ok(r.worktree && fs.existsSync(r.worktree), 'the worktree is kept');
+    assert.ok(!fs.existsSync(marker), 'the planted program did not run');
+  });
   test('a deadline of 0 is a deadline', () => {
     assert.equal(lib.attemptBudget({ deadlineAt: 0, now: Date.now(), timeoutMs: 1000, attempt: 1 }), null);
   });

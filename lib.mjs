@@ -1,11 +1,20 @@
 // lib.mjs: small pieces with no knowledge of agents: hashing, a semaphore, the journal, time
 // budgets, schema checks.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FORCE_SETTLE_MS, SIGKILL_GRACE_MS } from './spawn.mjs';
 
 export const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+// Writes a file in a folder that an agent may have been able to write to. crossflow writes from
+// outside the sandbox, so it must never write through a link planted under the file's name: the
+// text goes into a new file of its own, and that file then takes the name.
+export function writeFileSafely(file, text) {
+  const draft = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(draft, text, { flag: 'wx' });
+  fs.renameSync(draft, file);
+}
 
 // Same text whatever order the keys were written in, so reordering options keeps the cache.
 export function stableStringify(value) {

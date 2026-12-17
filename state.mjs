@@ -19,11 +19,24 @@ export function isAlive(pid) {
   }
 }
 
+// A new folder that a sandboxed agent cannot reach: not in its project and not in the temp folders
+// its sandbox may write to. For what a CLI writes on an agent's behalf from outside the sandbox.
+const PRIVATE = path.join(STATE_DIR, 'private');
+export function privateFolder() {
+  fs.mkdirSync(PRIVATE, { recursive: true, mode: 0o700 });
+  return fs.mkdtempSync(path.join(PRIVATE, 'a-'));
+}
+
 // Clears files whose run is gone. Finished runs stay a minute so a status line can show the verdict.
 export function sweepStaleBeacons() {
   let entries;
   try {
     entries = fs.readdirSync(STATE_DIR);
+    // Private folders are removed when their agent ends; one left by a crash goes after a day.
+    for (const name of fs.existsSync(PRIVATE) ? fs.readdirSync(PRIVATE) : []) {
+      const dir = path.join(PRIVATE, name);
+      if (/^a-\w+$/.test(name) && Date.now() - fs.statSync(dir).mtimeMs > 86_400_000) fs.rmSync(dir, { recursive: true, force: true });
+    }
   } catch {
     return;
   }

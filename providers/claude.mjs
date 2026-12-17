@@ -43,7 +43,7 @@ export const claude = {
     refuseWithoutNetwork('Claude');
   },
 
-  async invocation({ prompt, cwd, model, effort, sandbox, tools, schema, resume, label, isolated }) {
+  async invocation({ prompt, cwd, model, effort, sandbox, tools, schema, resume, label, isolated, protect = [] }) {
     const env = without(process.env, [...PARENT_SESSION_VARS, ...CREDENTIAL_VARS.codex, ...(apiBilling() ? [] : PAID_API_VARS)]);
     const notes = [];
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none'];
@@ -64,14 +64,21 @@ export const claude = {
           throw new ProviderError('setup', "inside a Codex sandbox a Claude agent's shell could still write to the main project, so worktree isolation would not hold; run crossflow with escalated permissions");
         } else allowed.push('Bash');
       } else {
+        // A writer may change its folder, but not crossflow's own records in it (`protect`): a
+        // follow-up takes its limits from them, and files crossflow writes there are written from
+        // outside the sandbox. The shell is held by the OS, the edit tools by a rule.
+        const real = fs.realpathSync(cwd);
+        const kept = protect.filter((dir) => fs.existsSync(dir) && !`${real}/`.startsWith(`${fs.realpathSync(dir)}/`));
+        const denyWrite = sandbox === 'read-only' ? [absolute(cwd)] : kept.map(absolute);
         args.push('--settings', JSON.stringify({
           sandbox: {
             enabled: true,
             failIfUnavailable: true, // no sandbox, no run
             autoAllowBashIfSandboxed: true,
             allowUnsandboxedCommands: false,
-            ...(sandbox === 'read-only' ? { filesystem: { denyWrite: [absolute(cwd)] } } : {}),
+            ...(denyWrite.length ? { filesystem: { denyWrite } } : {}),
           },
+          ...(sandbox !== 'read-only' && kept.length ? { permissions: { deny: kept.map((dir) => `Edit(${absolute(dir)}/**)`) } } : {}),
         }));
       }
       args.push('--allowedTools', allowed.join(','));
@@ -79,10 +86,11 @@ export const claude = {
 
     if (tools === 'all') args.push('--setting-sources', 'user,project,local', '--disallowedTools', AGENT_TOOLS);
     else {
-      // The owner's personal hooks, plugins, MCP servers and connected accounts stay out. A
-      // read-only agent also skips the project's settings, because hooks in them run outside the
-      // sandbox and can write. CLAUDE.md is not a setting: it always loads.
-      args.push('--setting-sources', sandbox === 'read-only' ? '' : 'project,local', '--strict-mcp-config', '--tools', toolNames.join(','));
+      // No settings files at all: not the owner's personal hooks, plugins, MCP servers and
+      // connected accounts, and not the project's either. Hooks in a settings file run outside the
+      // sandbox, and the project's settings files are files that an earlier agent could have
+      // written. CLAUDE.md is not a setting: it always loads.
+      args.push('--setting-sources', '', '--strict-mcp-config', '--tools', toolNames.join(','));
     }
 
     args.push('--model', model, '--effort', effort);

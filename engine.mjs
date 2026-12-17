@@ -3,10 +3,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Journal, Semaphore, attemptBudget, billable, sha256, stableStringify, validateAgainstSchema } from './lib.mjs';
+import { Journal, Semaphore, attemptBudget, billable, sha256, stableStringify, validateAgainstSchema, writeFileSafely } from './lib.mjs';
 import { PROVIDERS, resolveOptions } from './providers/index.mjs';
 import { PROVIDER_DOWN, ProviderError, classifyFailure } from './providers/shared.mjs';
 import { addWorktree, hasUncommittedChanges, killAll, removeWorktreeIfClean, runOnce } from './spawn.mjs';
+import { privateFolder } from './state.mjs';
 
 export const DEFAULTS = {
   provider: 'codex',
@@ -228,6 +229,7 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
     let verdict = null;
     let limit = null;
     let leftover = false; // a process of this agent could not be ended
+    let outDir = null;
     try {
       const stop = blocked(provider);
       if (stop) throw stop;
@@ -236,8 +238,19 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
       provider.preflight({ sandbox: choice.sandbox });
       const bin = await binOf(provider);
 
+      // This agent's records sit in the project, where an earlier write-enabled agent could have
+      // left something under the same name. So the folder must be new, made here, and really be
+      // where its path says: crossflow writes into it from outside the sandbox.
       const agentDir = path.join(runDir, 'agents', id);
-      fs.mkdirSync(agentDir, { recursive: true });
+      fs.mkdirSync(path.dirname(agentDir), { recursive: true });
+      try {
+        fs.mkdirSync(agentDir);
+      } catch (err) {
+        throw new Error(err.code === 'EEXIST' ? `${agentDir} already exists, and this agent did not make it` : err.message);
+      }
+      if (fs.realpathSync(agentDir) !== path.join(fs.realpathSync(runDir), 'agents', id)) throw new Error(`${agentDir} leads somewhere else, so it was not used`);
+      // What the CLI itself writes for the agent (its last message) goes where no agent can reach.
+      outDir = privateFolder();
       fs.writeFileSync(path.join(agentDir, 'prompt.md'), fullPrompt);
       const schemaFile = opts.schema ? path.join(agentDir, 'schema.json') : null;
       if (schemaFile) fs.writeFileSync(schemaFile, JSON.stringify(opts.schema, null, 2));
@@ -270,7 +283,7 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
       let bankedUsage = null;
       let bankedCost = null;
       for (let attempt = 1; attempt <= retries + 1; attempt += 1) {
-        const outFile = path.join(agentDir, `last-${attempt}.md`);
+        const outFile = path.join(outDir, `last-${attempt}.md`);
         let why = blocked(provider);
         let invocation = null;
         let timeLeft = null;
@@ -279,7 +292,10 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
           if (timeLeft === null) why = new Error(verdict ? 'no time left for another attempt' : 'not started: its deadline had already passed');
         }
         if (!why) {
-          invocation = await provider.invocation({ ...choice, bin, prompt: fullPrompt, cwd, schema: opts.schema, schemaFile, outFile, label, isolated });
+          invocation = await provider.invocation({
+            ...choice, bin, prompt: fullPrompt, cwd, schema: opts.schema, schemaFile, outFile, label, isolated,
+            protect: [path.dirname(runDir)], // every run's records, this one's included
+          });
           // Again: all of it can change while the line above waits, the time left included.
           why = blocked(provider);
           timeLeft = attemptBudget({ deadlineAt: opts.deadlineAt, now: Date.now(), timeoutMs, attempt });
@@ -315,6 +331,12 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
         if (r.costUsd != null) bankedCost = (bankedCost ?? 0) + r.costUsd;
         Object.assign(facts, { sessionId: r.sessionId ?? facts.sessionId, usage: bankedUsage, costUsd: bankedCost });
         verdict = evaluateAttempt(r, { provider, schema: opts.schema, timeoutMs: timeLeft, outFile });
+        // A copy beside the agent's other records, for whoever looks into the run later.
+        try {
+          if (r.groupGone && fs.existsSync(outFile)) writeFileSafely(path.join(agentDir, `last-${attempt}.md`), fs.readFileSync(outFile));
+        } catch {
+          /* a courtesy copy: the answer itself is already in hand */
+        }
         if (!r.groupGone) {
           // Something it started is still alive and may still be writing: no second attempt on
           // top of it, and its folder is not touched.
@@ -349,9 +371,10 @@ export function createRunContext({ runDir, target, meta = {}, args, journal, res
       if (verdict.ok) {
         report = settle({ status: 'done', result: verdict.result, ...facts });
         // Not saved for replay while something of it may still be writing.
-        if (!leftover) fs.writeFileSync(path.join(runDir, 'agents', id, 'result.json'), JSON.stringify({ hash, sourceId: id, ...report }, null, 2));
+        if (!leftover) writeFileSafely(path.join(runDir, 'agents', id, 'result.json'), JSON.stringify({ hash, sourceId: id, ...report }, null, 2));
       } else report = settle({ status: 'failed', result: null, error: verdict.error, fatalReason: verdict.fatalReason ?? null, ...facts });
     } finally {
+      if (outDir) fs.rmSync(outDir, { recursive: true, force: true });
       overall.release();
       perProvider[provider.name].release();
     }

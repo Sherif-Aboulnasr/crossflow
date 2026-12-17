@@ -106,11 +106,11 @@ A misspelt option is an error, not a silent default.
 
 | `sandbox` | Claude agent | Codex agent |
 | --- | --- | --- |
-| `read-only` | No edit tools. The operating system blocks shell writes to the project. Settings files are not loaded, so no hooks run. | Codex's own read-only sandbox, hooks off. |
-| `workspace-write` | Edits and shell writes inside its folder only. | Codex's workspace-write sandbox: no network for commands and no extra writable folders, whatever your own Codex config allows. |
+| `read-only` | No edit tools. The operating system blocks shell writes to the project. | Codex's own read-only sandbox. |
+| `workspace-write` | Edits and shell writes inside its folder only, and not in `.crossflow/`. | Codex's workspace-write sandbox: its folder and the system's temp folders, no network for commands and no extra writable folders, whatever your own Codex config allows. |
 | `danger-full-access` | No limits. With it, a worktree is only a starting folder, not a fence. | The same. |
 
-By default agents are also **lean**: a shell, files and the web, and nothing else. This matters more than it sounds. A plain `codex exec` inherits everything connected to your account, and on one machine that was 519 tools, including ones that deploy sites, change scheduled jobs and write to analytics, all outside the file sandbox. Lean agents also use about a third of the input tokens.
+By default agents are also **lean**: a shell, files and the web, and nothing else. This matters more than it sounds. A plain `codex exec` inherits everything connected to your account, and on one machine that was 519 tools, including ones that deploy sites, change scheduled jobs and write to analytics, all outside the file sandbox. Lean agents also use about a third of the input tokens. Lean agents load no settings files either, yours or the project's, so no hooks run: a hook runs outside the sandbox, and a project's settings are files that an earlier agent could have written. `tools: 'all'` turns all of this back on.
 
 Also by default:
 
@@ -123,7 +123,9 @@ Also by default:
 - **Project rules still apply.** `CLAUDE.md` and `AGENTS.md` load for every agent.
 - **No login handling.** crossflow never reads, stores or passes on a login token.
 
-These are guard rails for well-meant agents, not a wall against hostile code. Use a container or a virtual machine for that.
+- **Its own records are not trusted blindly.** Run folders sit in the project, where a write-enabled agent may reach them. So a follow-up can be kept narrow by what the journal says but is only made wide by a flag, session ids are checked before they reach a command line, the last message a CLI writes for an agent goes to a private folder outside the project, and git is never allowed to run programs named by a folder an agent wrote in.
+
+These are guard rails for well-meant agents, not a wall against hostile code. A write-enabled agent that is not in a worktree of its own can still change the project it was pointed at, including the files other agents will read. Use a container or a virtual machine for code you do not trust.
 
 ## Following and continuing
 

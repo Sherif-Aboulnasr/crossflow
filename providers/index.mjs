@@ -20,6 +20,11 @@ const oneOf = (name, value, allowed) => {
   if (!allowed.includes(value)) throw new Error(`unknown ${name} "${value}" (use ${allowed.join(' | ')})`);
 };
 
+// A session id ends up on a CLI's command line and in a command printed for the owner to paste. It
+// is read back from files an agent may have been able to write, so it is never trusted to be one:
+// a leading dash would be taken for a flag, a semicolon for the end of the command.
+export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
 // Every choice that changes what an agent does, with defaults filled in. Throws before anything
 // launches: a misspelt option used to be ignored, so `isolaton: 'worktree'` ran in the shared tree.
 export function resolveOptions(opts = {}, defaultProvider = 'codex') {
@@ -49,6 +54,7 @@ export function resolveOptions(opts = {}, defaultProvider = 'codex') {
   for (const name of ['cd', 'resume', 'model', 'phase', 'label']) {
     if (opts[name] != null && (typeof opts[name] !== 'string' || !opts[name])) throw new Error(`${name} must be a non-empty string`);
   }
+  if (opts.resume != null && !SESSION_ID.test(opts.resume)) throw new Error(`resume must be a session id (got ${JSON.stringify(opts.resume.slice(0, 40))})`);
   if (opts.schema != null && (typeof opts.schema !== 'object' || Array.isArray(opts.schema))) throw new Error('schema must be a JSON Schema object');
   return { provider, model, effort, sandbox, tools, isolation: opts.isolation ?? null, resume: opts.resume ?? null };
 }

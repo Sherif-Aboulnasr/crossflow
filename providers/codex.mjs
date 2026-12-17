@@ -76,7 +76,6 @@ export const codex = {
       // worktree is meant to protect.
       // or give its commands the internet. A workspace-write agent gets neither.
       args.push('-c', 'sandbox_workspace_write.writable_roots=[]', '-c', 'sandbox_workspace_write.network_access=false');
-      if (sandbox === 'read-only') args.push('-c', 'features.hooks=false'); // hooks run unsandboxed
     }
     if (model) args.push('-m', model);
     if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
@@ -84,6 +83,9 @@ export const codex = {
     args.push('-c', 'notify=[]'); // a fleet must not fire the owner's "Codex finished" alert per agent
     args.push('-c', 'agents.enabled=false'); // agents do not start agents
     if (tools !== 'all') {
+      // Hooks run outside the sandbox, and a project's hook settings are files that an earlier
+      // agent could have written.
+      args.push('-c', 'features.hooks=false');
       for (const feature of LEAN_FEATURES) args.push('-c', `features.${feature}=false`);
       let servers;
       try {
