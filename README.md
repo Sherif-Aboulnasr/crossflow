@@ -19,12 +19,32 @@ No dependencies. Needs Node 22 or newer, and whichever of `claude`, `codex` and 
 ## Install
 
 ```
-git clone <this repo> crossflow
-ln -s "$PWD/crossflow/run.mjs" ~/.local/bin/crossflow        # any folder on your PATH
-ln -s "$PWD/crossflow/skills/crossflow" ~/.claude/skills/crossflow    # teaches Claude Code to use it
-ln -s "$PWD/crossflow/skills/crossflow" ~/.agents/skills/crossflow    # teaches Codex to use it
-ln -s "$PWD/crossflow/skills/crossflow" ~/.gemini/antigravity-cli/skills/crossflow    # teaches Antigravity's CLI to use it
+# From the repository root after cloning with the GitHub Code button
+mkdir -p ~/.local/bin
+ln -s "$PWD/run.mjs" ~/.local/bin/crossflow
+crossflow help
 ```
+
+### Optional chat integrations
+
+Run the link command for each app you use. Keep any existing skill directory intact.
+
+```sh
+mkdir -p ~/.claude/skills ~/.agents/skills ~/.gemini/antigravity-cli/skills
+ln -s "$PWD/skills/crossflow" ~/.claude/skills/crossflow    # teaches Claude Code to use it
+ln -s "$PWD/skills/crossflow" ~/.agents/skills/crossflow    # teaches Codex to use it
+ln -s "$PWD/skills/crossflow" ~/.gemini/antigravity-cli/skills/crossflow    # teaches Antigravity's CLI to use it
+```
+
+### Try a review without starting any models
+
+From the Crossflow checkout, run the [example fleet](examples/review.json) against a project you trust. Replace the target with its directory.
+
+```sh
+crossflow fleet examples/review.json --dry-run --target /path/to/project
+```
+
+Remove `--dry-run` to have Codex review the diff and Claude check test coverage. The live run uses both accounts. Run scripts are executable JavaScript with your own permissions. Review their contents before running them.
 
 ## Three ways to start agents
 
@@ -183,7 +203,7 @@ Agents count against the plan of the account that is signed in, exactly as if yo
 
 ## Development
 
-`npm test` runs everything against stand-in CLIs: no plan usage, no network, under a minute. It can't notice a change in the real CLIs, so after upgrading one, also try `crossflow solo --provider claude --model haiku --prompt "Reply PONG"` and the same with `codex` and `agy`.
+`npm test` runs everything against stand-in CLIs: no plan usage or network requests. It can't notice a change in the real CLIs, so after upgrading one, also try `crossflow solo --provider claude --model haiku --prompt "Reply PONG"` and the same with `codex` and `agy`.
 
 | File | |
 | --- | --- |
