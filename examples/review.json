@@ -1,0 +1,17 @@
+{
+  "name": "Independent code review",
+  "agents": [
+    {
+      "label": "correctness",
+      "provider": "codex",
+      "sandbox": "read-only",
+      "prompt": "Review the current Git diff for correctness. Cite a file and line for each finding and explain how to reproduce it. If the diff is empty, say so."
+    },
+    {
+      "label": "coverage",
+      "provider": "claude",
+      "sandbox": "read-only",
+      "prompt": "Read the current Git diff and nearby tests. Identify missing regression cases, ordered by impact. If the diff is empty, say so."
+    }
+  ]
+}
