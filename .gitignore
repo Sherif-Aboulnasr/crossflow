@@ -4,3 +4,12 @@ node_modules/
 .DS_Store
 # Private working notes, never published
 x-*
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
