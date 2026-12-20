@@ -1,6 +1,8 @@
-# crossflow
+# Crossflow
 
 Run Claude Code, Codex and Gemini agents side by side, from any of the three.
+
+![Crossflow runs three reviews in parallel. When Gemini stops, it reuses the Claude Code and Codex results and retries only Gemini.](docs/review.svg)
 
 Ask Codex for three Claude reviewers, ask Claude for a second opinion from Codex and from Gemini, or mix all three in one job. Gemini runs through Google's Antigravity CLI (`agy`). Every agent is the real, unmodified CLI running headless on your own computer under the login it already has. crossflow starts them, limits them, retries them, keeps their work apart and brings back checked answers.
 
