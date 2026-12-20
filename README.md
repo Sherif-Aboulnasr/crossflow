@@ -158,6 +158,8 @@ A run keeps its records outside your project, in `~/.claude/crossflow-state/runs
 - **Codex rows:** the skill has Codex start one small helper per agent, so each shows in `/subagents`.
 - **Status lines:** live runs are published as small JSON files in `~/.claude/crossflow-state/` (change it with `CROSSFLOW_STATE_DIR`), with the chat that started them, counts and providers. A status line can show them; check that `pid` is alive before believing a file that has no `endedAt`.
 
+Match the displayed chat's ID to `thread` (Codex) or `session` (Claude Code) for both running and finished agents. A directory can contain several chats. Leave unowned runs out of the footer. A Codex relay sets `CODEX_THREAD_ID` for its single Crossflow command to the parent chat's ID. Crossflow strips that variable before starting the external worker.
+
 ## Running it from inside Antigravity
 
 A Gemini chat can start Claude and Codex agents the same way: it runs `crossflow` as a shell command, or the workflow above for a row per agent. Antigravity gives its commands a set of `ANTIGRAVITY_*` variables that belong to that chat, and crossflow removes them from every agent it starts.

@@ -54,10 +54,12 @@ Fleet agents are `read-only` unless the entry says otherwise. Schemas should be 
 
 ## Show them in this app's own interface
 
-**In Codex.** For up to 6 agents, give each its own row: spawn one subagent per agent, on the model your list describes as the fastest or most affordable, at `low` effort, with exactly this task and nothing else:
+**In Codex.** For up to 6 agents, give each its own row. Before delegating, run `printenv CODEX_THREAD_ID` once in the parent chat. Replace PARENT_ID below with that literal ID so the footer counts these agents in the parent chat. Each relay has a different ID, so never expand the variable inside the relay. If the parent ID is unavailable, omit the assignment. Leave direct launches unchanged.
+
+Spawn one subagent per agent, on the model your list describes as the fastest or most affordable, at `low` effort, with exactly this task and nothing else:
 
 > You are a relay. Run this one command with escalated permissions if a sandbox is active, wait until it exits (poll the same session; it can take minutes, and silence is normal), then reply with exactly the JSON it printed. Do not do the task yourself, do not read files, do not run anything else, and do not retry.
-> `crossflow solo --provider claude --model MODEL --effort EFFORT --sandbox SANDBOX --label 'LABEL' --target 'REPO' --prompt-file 'BRIEF'`
+> `CODEX_THREAD_ID='PARENT_ID' crossflow solo --provider claude --model MODEL --effort EFFORT --sandbox SANDBOX --label 'LABEL' --target 'REPO' --prompt-file 'BRIEF'`
 
 The user sees them in `/subagents`. Wait for all of them, and close them if you have a tool for that. For more than 6, use `crossflow fleet --detach`. Either way the Codex footer shows a live count if the user has the crossflow footer installed.
 
