@@ -342,6 +342,17 @@ export default async ({ agent, parallel, args }) => parallel([
   () => agent(args?.second ?? 'second', { provider: 'claude', label: 'two' }),
 ]);`;
 
+  test('solo runs in the same folder keep their own chat IDs through completion', () => {
+    const target = folder('shared');
+    for (const [thread, session] of [['parent', null], ['other', null], [null, 'claude-chat'], [null, null]]) {
+      const r = cli(['solo', '--provider', 'claude', '--target', target, '--prompt', 'x'],
+        { FAKE_MODE: 'ok', CODEX_THREAD_ID: thread || '', CLAUDE_CODE_SESSION_ID: session || '' });
+      assert.equal(r.code, 0, r.err);
+      const file = fs.readdirSync(STATE_DIR).find(name => name.endsWith(`-${r.json().runId}.json`));
+      const beacon = JSON.parse(fs.readFileSync(path.join(STATE_DIR, file), 'utf8'));
+      assert.deepEqual([beacon.thread, beacon.session, beacon.done], [thread, session, 1]);
+    }
+  });
   test('a mixed run finishes, adds up, and resumes for free', () => {
     const target = gitRepo();
     const script = write('two.mjs', twoAgents);
